@@ -1,0 +1,83 @@
+namespace hyperemia
+
+fn expand_tilde(dir: str) -> str needs { std.sys.Env } {
+    if dir == "~" {
+        return std.sys.Env.var("HOME") ?? dir.clone()
+    }
+    if dir.starts_with("~/") {
+        let home = std.sys.Env.var("HOME") ?? ""
+        if !home.is_empty() {
+            let rest = dir[2..dir.len()].clone()
+            return std.path.join(home, rest)
+        }
+    }
+    dir.clone()
+}
+
+fn read_bundle_meta(app_path: str) -> Option<(str, str)> needs { Native } {
+    let pbytes = std.bytes.of_str(app_path)
+    let buf: Vec<u8> = Vec.filled<u8>(1024, 0)
+    let n = Native.read_bundle_meta(pbytes, mut buf)
+    if n <= 0 {
+        return .None
+    }
+    let sl = buf.slice(0, n.to_u64())
+    let raw = std.text.from_utf8(sl) catch { _ => return .None }
+    let parts = raw.split("\t")
+    if parts.len() < 2 {
+        return .None
+    }
+    let name = parts[0].trim()
+    let bid = parts[1].trim()
+    if bid.is_empty() || ascii_lower(bid) == "dev.blood.hyperemia" {
+        return .None
+    }
+    .Some((name, bid))
+}
+
+fn str_cmp_ci(a: str, b: str) -> Ordering {
+    let al = ascii_lower(a)
+    let bl = ascii_lower(b)
+    let n = if al.len() < bl.len() { al.len() } else { bl.len() }
+    for i in 0..n {
+        let ab = al.byte(i)
+        let bb = bl.byte(i)
+        if ab < bb { return .Less }
+        if ab > bb { return .Greater }
+    }
+    if al.len() < bl.len() { .Less } else if al.len() > bl.len() { .Greater } else { .Equal }
+}
+
+/// Pure-Blood directory scanner using `std.sys.Fs.list`, `Set` deduplication, and `Vec.sort_by`.
+pub fn scan_installed_apps(cfg: Config) -> Vec<AppEntry> needs { Native, std.sys.Env, std.sys.Fs } {
+    let dirs = if cfg.app_dirs.is_empty() { default_app_dirs() } else { cfg.app_dirs }
+    let seen: Set<str> = Set.new<str>()
+    let out: Vec<AppEntry> = []
+
+    // Always include Finder
+    let finder_path = "/System/Library/CoreServices/Finder.app"
+    if read_bundle_meta(finder_path) is .Some((name, bid)) {
+        let _ = seen.insert(ascii_lower(bid))
+        out.push(AppEntry { name, bundle_id: bid, path: finder_path, icon: ui.ImageId.none() })
+    }
+
+    for raw_dir in dirs {
+        let dir = expand_tilde(raw_dir.trim())
+        if dir.is_empty() { continue }
+        let entries = std.sys.Fs.list(dir) catch { _ => continue }
+        for ent in entries {
+            let fname = ent.name
+            if !ascii_lower(fname).ends_with(".app") { continue }
+            let full_path = std.path.join(dir, fname)
+            if read_bundle_meta(full_path) is .Some((name, bid)) {
+                let key = ascii_lower(bid)
+                if seen.insert(move key) {
+                    out.push(AppEntry { name, bundle_id: bid, path: full_path, icon: ui.ImageId.none() })
+                }
+            }
+        }
+    }
+
+    out.sort_by({ a, b => str_cmp_ci(a.name, b.name) })
+    out
+}

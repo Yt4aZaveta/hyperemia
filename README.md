@@ -17,7 +17,7 @@
 
 ---
 
-**Hyperemia** (*from Greek: "rush of blood"*) is a lightweight, native macOS menu bar utility built to test and showcase the [Blood](https://blood-lang.org/) systems programming language (`v0.0.25`) with a thin native macOS C bridge (`IOKit` + `CoreGraphics` + `NSWorkspace` + `WebKit`).
+**Hyperemia** (*from Greek: "rush of blood"*) is a lightweight, native macOS menu bar utility built with the [Blood](https://blood-lang.org/) systems programming language (`v0.0.25`) — featuring a 100% native GPU-rendered UI (`pkg/ui` + `pkg/ui/app`, zero WebKit) and a thin macOS C shim (`IOKit` + `CoreGraphics` + `NSWorkspace`).
 
 Press one shortcut to **launch an app or instantly focus it** (including across Spaces and Finder) — regardless of your current keyboard layout.
 
@@ -108,9 +108,9 @@ See [AGENTS.md](AGENTS.md) for the complete automation reference.
 
 ## Architecture
 
-- **`main.blood`, `engine.blood`, `keys.blood`, `config.blood`**: written in Blood — CLI, JSON config (`@derive(std.Json)`), layout-independent keycode table, Hyper state machine (`handle_event`), and live `@export` hooks for hot-reloading shortcuts and settings.
-- **`native/macos_bridge.c`**: thin C bridge for `IOKit HID` CapsLock remap, `CGEventTap`, `NSWorkspace` launch-or-focus, menu bar status item (`setTemplate: YES`), and file logging (`~/Library/Logs/hyperemia.log`).
-- **`native/ui_window.c` + `ui/index.html`**: native `NSWindow` + `WKWebView` settings UI styled after [blood-lang.org](https://blood-lang.org/), with live hardware shortcut recording via `CGEventTap`.
+- **`ui_app.blood`**: native GPU-rendered macOS settings window built with Blood's own `pkg/ui` + `pkg/ui/app` (zero WebKit), loading app icons directly into Metal textures (`Window.upload_image`).
+- **`main.blood`, `engine.blood`, `keys.blood`, `config.blood`, `apps.blood`, `macos.blood`**: written in Blood — CLI with `--json` output, `@derive(std.Json)` config, directory scanning (`std.sys.Fs.list`), layout-independent hardware keycode table, Hyper state machine, direct `extern service` calls to `CoreGraphics`/`ApplicationServices`, and `/usr/bin/open` via `std.sys.Process`.
+- **`native/macos_bridge.c`**: minimal C shim for `IOKit HID` CapsLock remap, `CGEventTap`, `NSWorkspace` launch-or-focus, menu bar status item (`setTemplate: YES`), `NSOpenPanel`, and `SIGUSR1` live reload.
 
 ## License
 

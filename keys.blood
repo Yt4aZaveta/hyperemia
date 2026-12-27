@@ -265,3 +265,16 @@ pub fn parse_error_message(e: ParseError) -> str {
         .UnknownToken(t) => "unknown key or modifier: '$t'"
     }
 }
+
+test "parse_shortcut normalizes modifiers and physical keycode" {
+    let p = parse_shortcut("CMD + opt + T") catch { _ => { assert false; return } }
+    assert p.key_code == 17
+    assert format_shortcut(p) == "alt+cmd+t"
+    assert expand_mods(MOD_HYPER, true) == (MOD_CTRL | MOD_ALT | MOD_SHIFT | MOD_CMD)
+    assert expand_mods(MOD_HYPER, false) == (MOD_CTRL | MOD_ALT | MOD_CMD)
+}
+
+test "parse_shortcut rejects bare keys without modifiers" {
+    assert (try parse_shortcut("t")).is_err()
+    assert (try parse_shortcut("")).is_err()
+}

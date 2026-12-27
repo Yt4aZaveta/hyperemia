@@ -2,7 +2,7 @@
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
-VERSION="${1:-0.1.1}"
+VERSION="${1:-0.2.0}"
 OUT_DIR="$DIR/dist"
 DMG_NAME="Hyperemia-${VERSION}-arm64.dmg"
 DMG_PATH="$OUT_DIR/$DMG_NAME"

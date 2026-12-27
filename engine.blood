@@ -273,3 +273,27 @@ pub fn handle_event(ev: EventInput, mut out: EventDecision, mut st: EngineState)
         out.new_flags = eff_flags
     }
 }
+
+test "CapsLock F18 solo tap triggers quick-press Escape and combo suppresses it" {
+    let st = new_engine_state(true, 0, true, 1)
+    st.bindings[0] = CompiledBinding {
+        key_code: 17 // 't'
+        mods: MOD_CTRL | MOD_ALT | MOD_SHIFT | MOD_CMD
+        app_index: 0
+    }
+    st.binding_count = 1
+    let dec = EventDecision { action: 0, as_flags_changed: 0, side_effect: 0, _pad: 0, new_key_code: 0, _pad2: 0, new_flags: 0, launch_index: -1, _pad3: 0 }
+
+    // 1. Solo tap F18 down + up -> quick_press Escape (side_effect == 1)
+    handle_event(EventInput { event_type: 1, key_code: 79, is_autorepeat: 0, _pad: 0, flags: 0x800000, now_ms: 10 }, mut dec, mut st)
+    assert dec.action == 2 && dec.as_flags_changed == 1 && st.hyper_active == 1
+    handle_event(EventInput { event_type: 2, key_code: 79, is_autorepeat: 0, _pad: 0, flags: 0x800000, now_ms: 50 }, mut dec, mut st)
+    assert dec.side_effect == 1 && st.hyper_active == 0
+
+    // 2. Hyper + 't' -> launches app_index 0, suppresses key, release does NOT fire Escape
+    handle_event(EventInput { event_type: 1, key_code: 79, is_autorepeat: 0, _pad: 0, flags: 0, now_ms: 100 }, mut dec, mut st)
+    handle_event(EventInput { event_type: 1, key_code: 17, is_autorepeat: 0, _pad: 0, flags: 0, now_ms: 120 }, mut dec, mut st)
+    assert dec.action == 1 && dec.launch_index == 0
+    handle_event(EventInput { event_type: 2, key_code: 79, is_autorepeat: 0, _pad: 0, flags: 0, now_ms: 160 }, mut dec, mut st)
+    assert dec.side_effect == 0 && st.hyper_active == 0
+}

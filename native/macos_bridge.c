@@ -7,8 +7,10 @@
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <libproc.h>
+#include <mach-o/dyld.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
+#include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
@@ -18,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
@@ -26,77 +29,392 @@ extern char **environ;
 extern void *objc_autoreleasePoolPush(void);
 extern void objc_autoreleasePoolPop(void *pool);
 
-/* UI window hooks implemented in ui_window.c */
-extern void bl_ui_set_live_engine(void *engine_ctx);
-extern void bl_ui_open_window(void);
-extern void bl_ui_notify_reloaded(void);
-extern void bl_ui_on_recorded_key(uint16_t key_code, uint16_t mods);
-extern void bl_ui_on_recorded_cancel(void);
-extern void bl_ui_on_recorded_clear(void);
-
-/* Exported from Blood (main.blood) */
+/* Exported from Blood (main.blood / macos.blood) */
 extern int32_t bl_blood_reload_config(void *engine_state);
+extern void bl_blood_post_escape(void);
+extern void bl_blood_post_modifier_release(void);
+extern int32_t bl_blood_spawn_open(const uint8_t *target, size_t len);
+static void bl_log(const char *fmt, ...);
 
-int32_t bl_notify_running_daemon(void) {
-    pid_t self_pid = getpid();
-    int buf_size = proc_listpids(PROC_ALL_PIDS, 0, NULL, 0);
-    if (buf_size <= 0) return 0;
-    pid_t *pids = (pid_t *)malloc((size_t)buf_size);
-    if (!pids) return 0;
-    int actual = proc_listpids(PROC_ALL_PIDS, 0, pids, buf_size);
-    int count = actual / (int)sizeof(pid_t);
-    int notified = 0;
-    char pathbuf[PROC_PIDPATHINFO_MAXSIZE];
-    for (int i = 0; i < count; i++) {
-        pid_t p = pids[i];
-        if (p <= 0 || p == self_pid) continue;
-        if (proc_pidpath(p, pathbuf, sizeof(pathbuf)) <= 0) continue;
-        const char *slash = strrchr(pathbuf, '/');
-        const char *base = slash ? slash + 1 : pathbuf;
-        if (strcmp(base, "Hyperemia") == 0 || strcmp(base, "hyperemia") == 0) {
-            if (kill(p, SIGUSR1) == 0) {
-                notified++;
-            }
+static pid_t g_ui_child_pid = 0;
+
+static void bl_launch_ui_process(void) {
+    /* If UI child is already running, just bring it to front via NSRunningApplication. */
+    if (g_ui_child_pid > 0 && kill(g_ui_child_pid, 0) == 0) {
+        Class cls = objc_getClass("NSRunningApplication");
+        id app = ((id (*)(id, SEL, pid_t))objc_msgSend)(
+            (id)cls, sel_registerName("runningApplicationWithProcessIdentifier:"), g_ui_child_pid);
+        if (app) {
+            ((bool (*)(id, SEL, unsigned long))objc_msgSend)(app, sel_registerName("activateWithOptions:"), 3UL);
+            return;
         }
     }
-    free(pids);
-    return notified;
+
+    char exe_path[1024];
+    uint32_t size = (uint32_t)sizeof(exe_path);
+    if (_NSGetExecutablePath(exe_path, &size) != 0) {
+        snprintf(exe_path, sizeof(exe_path), "/Applications/Hyperemia.app/Contents/MacOS/Hyperemia");
+    }
+    char *argv[] = { exe_path, "ui", NULL };
+    pid_t child = 0;
+    if (posix_spawn(&child, exe_path, NULL, NULL, argv, environ) == 0) {
+        g_ui_child_pid = child;
+        bl_log("ui: spawned Blood native UI process pid=%d", (int)child);
+    }
+}
+
+/* ---------- Read CFBundleDisplayName + CFBundleIdentifier for one .app ---------- */
+
+static id bl_nsstr(const char *s) {
+    Class cls = objc_getClass("NSString");
+    return ((id (*)(id, SEL, const char *))objc_msgSend)(
+        (id)cls, sel_registerName("stringWithUTF8String:"), s ? s : "");
+}
+
+static const char *bl_nsstr_utf8(id s) {
+    if (!s) return "";
+    const char *p = ((const char *(*)(id, SEL))objc_msgSend)(s, sel_registerName("UTF8String"));
+    return p ? p : "";
+}
+
+int32_t bl_read_bundle_meta(const uint8_t *path_ptr, size_t path_len, uint8_t *out_buf, size_t out_len) {
+    if (!path_ptr || path_len == 0 || !out_buf || out_len < 4) return 0;
+    char pbuf[1024];
+    size_t clen = path_len < (sizeof(pbuf) - 1) ? path_len : (sizeof(pbuf) - 1);
+    memcpy(pbuf, path_ptr, clen);
+    pbuf[clen] = '\0';
+
+    void *pool = objc_autoreleasePoolPush();
+    Class bcls = objc_getClass("NSBundle");
+    id bundle = ((id (*)(id, SEL, id))objc_msgSend)((id)bcls, sel_registerName("bundleWithPath:"), bl_nsstr(pbuf));
+    if (!bundle) {
+        objc_autoreleasePoolPop(pool);
+        return 0;
+    }
+    const char *bid = bl_nsstr_utf8(((id (*)(id, SEL))objc_msgSend)(bundle, sel_registerName("bundleIdentifier")));
+    if (!bid || bid[0] == '\0') {
+        objc_autoreleasePoolPop(pool);
+        return 0;
+    }
+
+    id info = ((id (*)(id, SEL))objc_msgSend)(bundle, sel_registerName("infoDictionary"));
+    id name_ns = info ? ((id (*)(id, SEL, id))objc_msgSend)(info, sel_registerName("objectForKey:"), bl_nsstr("CFBundleDisplayName")) : nil;
+    if (!name_ns && info) {
+        name_ns = ((id (*)(id, SEL, id))objc_msgSend)(info, sel_registerName("objectForKey:"), bl_nsstr("CFBundleName"));
+    }
+    const char *name = bl_nsstr_utf8(name_ns);
+    char fb[256];
+    if (!name || name[0] == '\0') {
+        const char *slash = strrchr(pbuf, '/');
+        snprintf(fb, sizeof(fb), "%s", slash ? slash + 1 : pbuf);
+        size_t l = strlen(fb);
+        if (l > 4 && strcasecmp(fb + l - 4, ".app") == 0) fb[l - 4] = '\0';
+        name = fb;
+    }
+    int w = snprintf((char *)out_buf, out_len, "%s\t%s", name, bid);
+    objc_autoreleasePoolPop(pool);
+    return (w > 0 && (size_t)w < out_len) ? (int32_t)w : 0;
+}
+
+int32_t bl_load_app_icon_rgba(const uint8_t *path_ptr, size_t path_len, uint32_t px, uint8_t *out_rgba, size_t out_len) {
+    if (!path_ptr || path_len == 0 || px == 0 || !out_rgba) return 0;
+    size_t needed = (size_t)px * (size_t)px * 4;
+    if (out_len < needed) return 0;
+
+    char pbuf[1024];
+    size_t clen = path_len < (sizeof(pbuf) - 1) ? path_len : (sizeof(pbuf) - 1);
+    memcpy(pbuf, path_ptr, clen);
+    pbuf[clen] = '\0';
+
+    void *pool = objc_autoreleasePoolPush();
+    Class ws_cls = objc_getClass("NSWorkspace");
+    id ws = ((id (*)(id, SEL))objc_msgSend)((id)ws_cls, sel_registerName("sharedWorkspace"));
+    id icon = ((id (*)(id, SEL, id))objc_msgSend)(ws, sel_registerName("iconForFile:"), bl_nsstr(pbuf));
+    if (!icon) {
+        objc_autoreleasePoolPop(pool);
+        return 0;
+    }
+
+    CGRect rect = CGRectMake(0, 0, (CGFloat)px, (CGFloat)px);
+    CGImageRef cg = ((CGImageRef (*)(id, SEL, CGRect *, id, id))objc_msgSend)(
+        icon, sel_registerName("CGImageForProposedRect:context:hints:"), &rect, nil, nil);
+    if (!cg) {
+        objc_autoreleasePoolPop(pool);
+        return 0;
+    }
+
+    memset(out_rgba, 0, needed);
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(
+        out_rgba, px, px, 8, (size_t)px * 4, cs,
+        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) {
+        objc_autoreleasePoolPop(pool);
+        return 0;
+    }
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)px, (CGFloat)px), cg);
+    CGContextRelease(ctx);
+    objc_autoreleasePoolPop(pool);
+    return (int32_t)needed;
+}
+
+void bl_apply_unified_titlebar(void) {
+    void *pool = objc_autoreleasePoolPush();
+    Class app_cls = objc_getClass("NSApplication");
+    id app = ((id (*)(id, SEL))objc_msgSend)((id)app_cls, sel_registerName("sharedApplication"));
+    id wins = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("windows"));
+    unsigned long n = wins ? ((unsigned long (*)(id, SEL))objc_msgSend)(wins, sel_registerName("count")) : 0;
+    if (n > 0) {
+        id win = ((id (*)(id, SEL, unsigned long))objc_msgSend)(wins, sel_registerName("objectAtIndex:"), 0UL);
+        if (win) {
+            Class tb_cls = objc_getClass("NSToolbar");
+            id tb = ((id (*)(id, SEL))objc_msgSend)((id)tb_cls, sel_registerName("alloc"));
+            tb = ((id (*)(id, SEL, id))objc_msgSend)(tb, sel_registerName("initWithIdentifier:"), bl_nsstr("HyperemiaToolbar"));
+            ((void (*)(id, SEL, bool))objc_msgSend)(tb, sel_registerName("setShowsBaselineSeparator:"), false);
+            ((void (*)(id, SEL, id))objc_msgSend)(win, sel_registerName("setToolbar:"), tb);
+            /* NSWindowToolbarStyleUnified = 3 */
+            ((void (*)(id, SEL, long))objc_msgSend)(win, sel_registerName("setToolbarStyle:"), 3L);
+            ((void (*)(id, SEL, long))objc_msgSend)(win, sel_registerName("setTitleVisibility:"), 1L);
+            ((void (*)(id, SEL, bool))objc_msgSend)(win, sel_registerName("setTitlebarAppearsTransparent:"), true);
+        }
+    }
+    objc_autoreleasePoolPop(pool);
+}
+
+int32_t bl_pick_folder(uint8_t *out_buf, size_t out_len) {
+    void *pool = objc_autoreleasePoolPush();
+    Class panel_cls = objc_getClass("NSOpenPanel");
+    id panel = ((id (*)(id, SEL))objc_msgSend)((id)panel_cls, sel_registerName("openPanel"));
+    ((void (*)(id, SEL, bool))objc_msgSend)(panel, sel_registerName("setCanChooseFiles:"), false);
+    ((void (*)(id, SEL, bool))objc_msgSend)(panel, sel_registerName("setCanChooseDirectories:"), true);
+    ((void (*)(id, SEL, bool))objc_msgSend)(panel, sel_registerName("setAllowsMultipleSelection:"), false);
+    ((void (*)(id, SEL, id))objc_msgSend)(panel, sel_registerName("setPrompt:"), bl_nsstr("Add Folder"));
+    long resp = ((long (*)(id, SEL))objc_msgSend)(panel, sel_registerName("runModal"));
+    int32_t written = 0;
+    if (resp == 1L) {
+        id url = ((id (*)(id, SEL))objc_msgSend)(panel, sel_registerName("URL"));
+        id path_ns = url ? ((id (*)(id, SEL))objc_msgSend)(url, sel_registerName("path")) : nil;
+        const char *ps = bl_nsstr_utf8(path_ns);
+        size_t n = strlen(ps);
+        if (n > 0 && n < out_len) {
+            memcpy(out_buf, ps, n);
+            written = (int32_t)n;
+        }
+    }
+    objc_autoreleasePoolPop(pool);
+    return written;
+}
+
+/* ---------- Standalone shortcut capture tap for Blood UI process ---------- */
+
+static pthread_mutex_t g_cap_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_t g_cap_thread;
+static bool g_cap_thread_running = false;
+static CFRunLoopRef g_cap_loop = NULL;
+static int32_t g_cap_status = 0; /* 0=waiting, 1=captured, 2=cancel, 3=clear */
+static uint16_t g_cap_key = 0;
+static uint16_t g_cap_mods = 0;
+static uint8_t g_cap_hyper_enabled = 1;
+static uint8_t g_cap_hyper_kind = 0;
+static uint8_t g_cap_include_shift = 1;
+static bool g_cap_hyper_held = false;
+
+static CGEventRef bl_cap_cb(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *info) {
+    (void)proxy;
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        CFMachPortRef *tap_ptr = (CFMachPortRef *)info;
+        if (tap_ptr && *tap_ptr) CGEventTapEnable(*tap_ptr, true);
+        return event;
+    }
+    uint16_t kc = (uint16_t)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+    uint64_t flags = (uint64_t)CGEventGetFlags(event);
+
+    if (g_cap_hyper_enabled) {
+        if (g_cap_hyper_kind == 0 && kc == 79 /* F18 */) {
+            if (type == kCGEventKeyDown) g_cap_hyper_held = true;
+            else if (type == kCGEventKeyUp) g_cap_hyper_held = false;
+            return NULL;
+        }
+        if (g_cap_hyper_kind != 0 && type == kCGEventFlagsChanged) {
+            uint64_t mask = (g_cap_hyper_kind == 1) ? 0x10ULL : (g_cap_hyper_kind == 2) ? 0x40ULL :
+                            (g_cap_hyper_kind == 3) ? 0x2000ULL : (g_cap_hyper_kind == 4) ? 0x01ULL : 0x04ULL;
+            g_cap_hyper_held = (flags & mask) != 0;
+            return event;
+        }
+    }
+
+    if (type != kCGEventKeyDown) return event;
+    if (CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) != 0) return NULL;
+
+    uint16_t mods = 0;
+    if (g_cap_hyper_held) {
+        mods |= 16; /* MOD_HYPER */
+        if (!g_cap_include_shift && (flags & 0x20000ULL)) mods |= 4;
+    } else {
+        if (flags & 0x40000ULL) mods |= 1;
+        if (flags & 0x80000ULL) mods |= 2;
+        if (flags & 0x20000ULL) mods |= 4;
+        if (flags & 0x100000ULL) mods |= 8;
+    }
+
+    pthread_mutex_lock(&g_cap_mu);
+    if (mods == 0) {
+        if (kc == 53 /* Esc */) {
+            g_cap_status = 2;
+            if (g_cap_loop) CFRunLoopStop(g_cap_loop);
+        } else if (kc == 51 /* Backspace */) {
+            g_cap_status = 3;
+            if (g_cap_loop) CFRunLoopStop(g_cap_loop);
+        }
+    } else {
+        g_cap_key = kc;
+        g_cap_mods = mods;
+        g_cap_status = 1;
+        if (g_cap_loop) CFRunLoopStop(g_cap_loop);
+    }
+    pthread_mutex_unlock(&g_cap_mu);
+    return NULL;
+}
+
+static void *bl_cap_thread_main(void *arg) {
+    (void)arg;
+    CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp) | CGEventMaskBit(kCGEventFlagsChanged);
+    CFMachPortRef tap = NULL;
+    tap = CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, bl_cap_cb, &tap);
+    if (!tap) {
+        pthread_mutex_lock(&g_cap_mu);
+        g_cap_status = 2;
+        g_cap_thread_running = false;
+        pthread_mutex_unlock(&g_cap_mu);
+        return NULL;
+    }
+    CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
+    CFRunLoopRef loop = CFRunLoopGetCurrent();
+    pthread_mutex_lock(&g_cap_mu);
+    g_cap_loop = loop;
+    pthread_mutex_unlock(&g_cap_mu);
+    CFRunLoopAddSource(loop, src, kCFRunLoopCommonModes);
+    CGEventTapEnable(tap, true);
+    CFRunLoopRun();
+    CGEventTapEnable(tap, false);
+    CFRunLoopRemoveSource(loop, src, kCFRunLoopCommonModes);
+    CFRelease(src);
+    CFRelease(tap);
+    pthread_mutex_lock(&g_cap_mu);
+    g_cap_loop = NULL;
+    g_cap_thread_running = false;
+    pthread_mutex_unlock(&g_cap_mu);
+    return NULL;
+}
+
+void bl_stop_shortcut_capture(void) {
+    pthread_mutex_lock(&g_cap_mu);
+    bool was = g_cap_thread_running;
+    if (g_cap_loop) CFRunLoopStop(g_cap_loop);
+    pthread_mutex_unlock(&g_cap_mu);
+    if (was) {
+        pthread_join(g_cap_thread, NULL);
+    }
+}
+
+int32_t bl_start_shortcut_capture(uint8_t hyper_enabled, uint8_t hyper_key_kind, uint8_t include_shift) {
+    bl_stop_shortcut_capture();
+    pthread_mutex_lock(&g_cap_mu);
+    g_cap_status = 0;
+    g_cap_key = 0;
+    g_cap_mods = 0;
+    g_cap_hyper_enabled = hyper_enabled;
+    g_cap_hyper_kind = hyper_key_kind;
+    g_cap_include_shift = include_shift;
+    g_cap_hyper_held = false;
+    g_cap_thread_running = true;
+    pthread_mutex_unlock(&g_cap_mu);
+    if (pthread_create(&g_cap_thread, NULL, bl_cap_thread_main, NULL) != 0) {
+        pthread_mutex_lock(&g_cap_mu);
+        g_cap_thread_running = false;
+        pthread_mutex_unlock(&g_cap_mu);
+        return -1;
+    }
+    return 0;
+}
+
+int32_t bl_poll_shortcut_capture(uint16_t *out_key, uint16_t *out_mods) {
+    pthread_mutex_lock(&g_cap_mu);
+    int32_t st = g_cap_status;
+    if (st == 1) {
+        if (out_key) *out_key = g_cap_key;
+        if (out_mods) *out_mods = g_cap_mods;
+    }
+    pthread_mutex_unlock(&g_cap_mu);
+    if (st != 0) {
+        bl_stop_shortcut_capture();
+    }
+    return st;
+}
+
+static bool bl_daemon_pid_path(char *buf, size_t n) {
+    const char *home = getenv("HOME");
+    if (!home || home[0] == '\0') return false;
+    snprintf(buf, n, "%s/.config/hyperemia/daemon.pid", home);
+    return true;
+}
+
+static bool g_wrote_pid_file = false;
+
+static void bl_write_daemon_pid(void) {
+    const char *home = getenv("HOME");
+    if (!home || home[0] == '\0') return;
+    char dir[1024];
+    snprintf(dir, sizeof(dir), "%s/.config", home);
+    mkdir(dir, 0755);
+    snprintf(dir, sizeof(dir), "%s/.config/hyperemia", home);
+    mkdir(dir, 0755);
+
+    char p[1024];
+    if (!bl_daemon_pid_path(p, sizeof(p))) return;
+    FILE *f = fopen(p, "w");
+    if (!f) return;
+    fprintf(f, "%d\n", (int)getpid());
+    fclose(f);
+    g_wrote_pid_file = true;
+}
+
+static void bl_remove_daemon_pid(void) {
+    if (!g_wrote_pid_file) return;
+    g_wrote_pid_file = false;
+    char p[1024];
+    if (bl_daemon_pid_path(p, sizeof(p))) {
+        unlink(p);
+    }
 }
 
 int32_t bl_find_running_daemon_pid(void) {
-    pid_t self_pid = getpid();
-    int buf_size = proc_listpids(PROC_ALL_PIDS, 0, NULL, 0);
-    if (buf_size <= 0) return 0;
-    pid_t *pids = (pid_t *)malloc((size_t)buf_size);
-    if (!pids) return 0;
-    int actual = proc_listpids(PROC_ALL_PIDS, 0, pids, buf_size);
-    int count = actual / (int)sizeof(pid_t);
-    int32_t found = 0;
+    char p[1024];
+    if (!bl_daemon_pid_path(p, sizeof(p))) return 0;
+    FILE *f = fopen(p, "r");
+    if (!f) return 0;
+    int pid_val = 0;
+    bool ok = (fscanf(f, "%d", &pid_val) == 1 && pid_val > 0);
+    fclose(f);
+    if (!ok || (pid_t)pid_val == getpid()) return 0;
+    if (kill((pid_t)pid_val, 0) != 0) return 0;
     char pathbuf[PROC_PIDPATHINFO_MAXSIZE];
-    for (int i = 0; i < count; i++) {
-        pid_t p = pids[i];
-        if (p <= 0 || p == self_pid) continue;
-        if (proc_pidpath(p, pathbuf, sizeof(pathbuf)) <= 0) continue;
-        const char *slash = strrchr(pathbuf, '/');
-        const char *base = slash ? slash + 1 : pathbuf;
-        if (strcmp(base, "Hyperemia") == 0 || strcmp(base, "hyperemia") == 0) {
-            found = (int32_t)p;
-            break;
-        }
-    }
-    free(pids);
-    return found;
+    if (proc_pidpath((pid_t)pid_val, pathbuf, sizeof(pathbuf)) <= 0) return 0;
+    const char *slash = strrchr(pathbuf, '/');
+    const char *base = slash ? slash + 1 : pathbuf;
+    if (strcmp(base, "Hyperemia") != 0 && strcmp(base, "hyperemia") != 0) return 0;
+    return (int32_t)pid_val;
 }
 
-static volatile bool g_recording_shortcut = false;
-
-void bl_set_recording(bool on) {
-    g_recording_shortcut = on;
+int32_t bl_notify_running_daemon(void) {
+    int32_t pid = bl_find_running_daemon_pid();
+    if (pid <= 0) return 0;
+    return (kill((pid_t)pid, SIGUSR1) == 0) ? 1 : 0;
 }
 
-bool bl_is_recording(void) {
-    return g_recording_shortcut;
-}
+
 
 /* Synthetic event tag ("BLDH") so the tap ignores its own generated events. */
 #define BL_SYNTHETIC_TAG 0x424C4448LL
@@ -365,8 +683,6 @@ static int32_t bl_apply_capslock_remap(bool enable) {
     return updated;
 }
 
-void bl_post_modifier_release(void);
-
 static bool g_capslock_remapped = false;
 static bool g_atexit_registered = false;
 
@@ -375,7 +691,8 @@ static void bl_atexit_cleanup(void) {
         g_capslock_remapped = false;
         bl_apply_capslock_remap(false);
     }
-    bl_post_modifier_release();
+    bl_remove_daemon_pid();
+    bl_blood_post_modifier_release();
 }
 
 int32_t bl_enable_capslock_remap(void) {
@@ -395,44 +712,9 @@ int32_t bl_restore_capslock_remap(void) {
     return bl_apply_capslock_remap(false);
 }
 
-/* ---------- Synthetic key events ---------- */
-
-void bl_post_modifier_release(void) {
-    CGEventRef ev = CGEventCreate(NULL);
-    if (!ev) return;
-    CGEventSetType(ev, kCGEventFlagsChanged);
-    CGEventSetFlags(ev, 0);
-    CGEventSetIntegerValueField(ev, kCGKeyboardEventKeycode, 55 /* kVK_Command */);
-    CGEventSetIntegerValueField(ev, kCGEventSourceUserData, BL_SYNTHETIC_TAG);
-    CGEventPost(kCGHIDEventTap, ev);
-    CFRelease(ev);
-}
-
-void bl_post_escape(void) {
-    CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateCombinedSessionState);
-    CGEventRef down = CGEventCreateKeyboardEvent(src, 53 /* kVK_Escape */, true);
-    CGEventRef up   = CGEventCreateKeyboardEvent(src, 53 /* kVK_Escape */, false);
-    if (down) {
-        CGEventSetFlags(down, 0);
-        CGEventSetIntegerValueField(down, kCGEventSourceUserData, BL_SYNTHETIC_TAG);
-        CGEventPost(kCGHIDEventTap, down);
-        CFRelease(down);
-    }
-    if (up) {
-        CGEventSetFlags(up, 0);
-        CGEventSetIntegerValueField(up, kCGEventSourceUserData, BL_SYNTHETIC_TAG);
-        CGEventPost(kCGHIDEventTap, up);
-        CFRelease(up);
-    }
-    if (src) CFRelease(src);
-}
+/* Synthetic key events (bl_blood_post_escape / bl_blood_post_modifier_release) live in macos.blood. */
 
 /* ---------- Launch or focus macOS app via NSWorkspace + open ---------- */
-
-static const char *nsstring_utf8(id nsstr) {
-    if (!nsstr) return NULL;
-    return ((const char *(*)(id, SEL))objc_msgSend)(nsstr, sel_registerName("UTF8String"));
-}
 
 static bool target_matches_app(const char *target, const char *bundle_id, const char *loc_name, const char *bundle_path) {
     if (bundle_id && strcasecmp(target, bundle_id) == 0) return true;
@@ -451,34 +733,7 @@ static bool target_matches_app(const char *target, const char *bundle_id, const 
     return false;
 }
 
-static void bl_spawn_open(const char *target) {
-    bool is_path = (target[0] == '/' || target[0] == '~' ||
-                    (strlen(target) > 4 && strcasecmp(target + strlen(target) - 4, ".app") == 0));
-    bool is_bundle_id = (!is_path && strchr(target, '.') != NULL &&
-                         strchr(target, ' ') == NULL && strchr(target, '/') == NULL);
-
-    char expanded[1024];
-    const char *arg = target;
-    if (target[0] == '~' && (target[1] == '/' || target[1] == '\0')) {
-        const char *home = getenv("HOME");
-        if (home) {
-            snprintf(expanded, sizeof(expanded), "%s%s", home, target + 1);
-            arg = expanded;
-        }
-    }
-
-    pid_t pid = 0;
-    if (is_path) {
-        char *argv[] = { "/usr/bin/open", (char *)arg, NULL };
-        posix_spawn(&pid, "/usr/bin/open", NULL, NULL, argv, environ);
-    } else if (is_bundle_id) {
-        char *argv[] = { "/usr/bin/open", "-b", (char *)arg, NULL };
-        posix_spawn(&pid, "/usr/bin/open", NULL, NULL, argv, environ);
-    } else {
-        char *argv[] = { "/usr/bin/open", "-a", (char *)arg, NULL };
-        posix_spawn(&pid, "/usr/bin/open", NULL, NULL, argv, environ);
-    }
-}
+/* /usr/bin/open fallback is implemented in macos.blood (bl_blood_spawn_open via std.sys.Process). */
 
 /* ---------- On-screen window check (used for Finder on current Space) ---------- */
 
@@ -545,7 +800,7 @@ static void bl_open_app_url(id ws, id url, const char *label) {
         url, cfg, ^(id launched_app, id err) {
             if (err) {
                 id desc = ((id (*)(id, SEL))objc_msgSend)(err, sel_registerName("localizedDescription"));
-                bl_log("openApplication(%s): ERROR %s", tag, nsstring_utf8(desc) ? nsstring_utf8(desc) : "?");
+                bl_log("openApplication(%s): ERROR %s", tag, bl_nsstr_utf8(desc));
             } else {
                 pid_t lpid = launched_app ? ((pid_t (*)(id, SEL))objc_msgSend)(launched_app, sel_registerName("processIdentifier")) : 0;
                 bl_log("openApplication(%s): ok pid=%d", tag, (int)lpid);
@@ -574,9 +829,9 @@ static void bl_launch_or_focus_cstr(const char *target) {
         id url = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("bundleURL"));
         id path = url ? ((id (*)(id, SEL))objc_msgSend)(url, sel_registerName("path")) : nil;
 
-        const char *bid_s = nsstring_utf8(bid);
-        const char *name_s = nsstring_utf8(name);
-        const char *path_s = nsstring_utf8(path);
+        const char *bid_s = bl_nsstr_utf8(bid);
+        const char *name_s = bl_nsstr_utf8(name);
+        const char *path_s = bl_nsstr_utf8(path);
 
         if (target_matches_app(target, bid_s, name_s, path_s)) {
             bool hidden = ((bool (*)(id, SEL))objc_msgSend)(app, sel_registerName("isHidden"));
@@ -623,8 +878,14 @@ static void bl_launch_or_focus_cstr(const char *target) {
         if (url) {
             bl_open_app_url(ws, url, target);
         } else {
-            bl_log("focus: spawning /usr/bin/open for '%s'", target);
-            bl_spawn_open(target);
+            bl_log("focus: spawning /usr/bin/open via Blood std.sys.Process for '%s'", target);
+            char *tcopy = strdup(target);
+            if (tcopy) {
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                    bl_blood_spawn_open((const uint8_t *)tcopy, strlen(tcopy));
+                    free(tcopy);
+                });
+            }
         }
     }
 
@@ -701,69 +962,11 @@ static CGEventRef bl_tap_callback(
     memset(&dec, 0, sizeof(dec));
     dec.launch_index = -1;
 
-    /* Shortcut recorder mode: keep Hyper key tracking alive, capture next keyDown. */
-    if (g_recording_shortcut) {
-        uint8_t *raw_st = (uint8_t *)st->ctx;
-        uint8_t hk_kind = raw_st ? raw_st[5] : 0;
-        uint16_t hk_vk = (hk_kind == 1) ? 54 : (hk_kind == 2) ? 61 : (hk_kind == 3) ? 62 : (hk_kind == 4) ? 59 : (hk_kind == 5) ? 60 : 79;
-        if ((hk_kind == 0 && in.key_code == 79) || (hk_kind != 0 && ev_type == 3 && in.key_code == hk_vk)) {
-            st->cb(&in, &dec, st->ctx);
-            if (dec.action == 1) return NULL;
-            if (dec.action == 2) {
-                if (dec.as_flags_changed) {
-                    CGEventSetType(event, kCGEventFlagsChanged);
-                    CGEventSetIntegerValueField(event, kCGKeyboardEventKeycode, (int64_t)dec.new_key_code);
-                }
-                CGEventSetFlags(event, (CGEventFlags)dec.new_flags);
-            }
-            return event;
-        }
-        if (ev_type == 1 /* keyDown */) {
-            if (in.is_autorepeat) return NULL;
-            bool hyper_enabled = raw_st && raw_st[0] != 0;
-            bool include_shift = raw_st && raw_st[1] != 0;
-            bool hyper_held = hyper_enabled && raw_st[3] != 0;
-            if (hyper_held) {
-                raw_st[4] = 1; /* mark hyper_used so quick-press Escape does not fire */
-            }
-            uint16_t mods = 0;
-            if (hyper_held) {
-                mods |= 16; /* MOD_HYPER */
-                if (!include_shift && (in.flags & 0x20000ULL)) mods |= 4; /* MOD_SHIFT */
-            } else {
-                if (in.flags & 0x40000ULL) mods |= 1;  /* MOD_CTRL */
-                if (in.flags & 0x80000ULL) mods |= 2;  /* MOD_ALT */
-                if (in.flags & 0x20000ULL) mods |= 4;  /* MOD_SHIFT */
-                if (in.flags & 0x100000ULL) mods |= 8; /* MOD_CMD */
-            }
-
-            if (mods == 0) {
-                if (in.key_code == 53 /* Escape */) {
-                    g_recording_shortcut = false;
-                    dispatch_async(dispatch_get_main_queue(), ^{ bl_ui_on_recorded_cancel(); });
-                } else if (in.key_code == 51 /* Delete/Backspace */) {
-                    g_recording_shortcut = false;
-                    dispatch_async(dispatch_get_main_queue(), ^{ bl_ui_on_recorded_clear(); });
-                }
-                return NULL;
-            }
-
-            uint16_t captured_key = in.key_code;
-            uint16_t captured_mods = mods;
-            g_recording_shortcut = false;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                bl_ui_on_recorded_key(captured_key, captured_mods);
-            });
-            return NULL;
-        }
-        return event;
-    }
-
     st->cb(&in, &dec, st->ctx);
 
     if (dec.side_effect == 1) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            bl_post_escape();
+            bl_blood_post_escape();
         });
     } else if (dec.side_effect == 2) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -788,15 +991,9 @@ static CGEventRef bl_tap_callback(
     return event;
 }
 
-static id nsstring_from_utf8(const char *s) {
-    Class cls = objc_getClass("NSString");
-    return ((id (*)(id, SEL, const char *))objc_msgSend)(
-        (id)cls, sel_registerName("stringWithUTF8String:"), s);
-}
-
 static void bl_menu_open_settings(id self, SEL _cmd, id sender) {
     (void)self; (void)_cmd; (void)sender;
-    bl_ui_open_window();
+    bl_launch_ui_process();
 }
 
 static id bl_make_menu_target(void) {
@@ -822,24 +1019,24 @@ static id bl_setup_status_bar(id app) {
         Class bundle_cls = objc_getClass("NSBundle");
         id main_bundle = ((id (*)(id, SEL))objc_msgSend)((id)bundle_cls, sel_registerName("mainBundle"));
         id img = ((id (*)(id, SEL, id))objc_msgSend)(
-            main_bundle, sel_registerName("imageForResource:"), nsstring_from_utf8("menubarTemplate"));
+            main_bundle, sel_registerName("imageForResource:"), bl_nsstr("menubarTemplate"));
         if (img) {
             ((void (*)(id, SEL, bool))objc_msgSend)(img, sel_registerName("setTemplate:"), true);
             ((void (*)(id, SEL, id))objc_msgSend)(btn, sel_registerName("setImage:"), img);
         } else {
-            ((void (*)(id, SEL, id))objc_msgSend)(btn, sel_registerName("setTitle:"), nsstring_from_utf8("\xE2\x9C\xA6"));
+            ((void (*)(id, SEL, id))objc_msgSend)(btn, sel_registerName("setTitle:"), bl_nsstr("\xE2\x9C\xA6"));
         }
     }
 
     Class menu_cls = objc_getClass("NSMenu");
     id menu = ((id (*)(id, SEL))objc_msgSend)((id)menu_cls, sel_registerName("alloc"));
-    menu = ((id (*)(id, SEL, id))objc_msgSend)(menu, sel_registerName("initWithTitle:"), nsstring_from_utf8("Hyperemia"));
+    menu = ((id (*)(id, SEL, id))objc_msgSend)(menu, sel_registerName("initWithTitle:"), bl_nsstr("Hyperemia"));
 
     Class item_cls = objc_getClass("NSMenuItem");
     id title_item = ((id (*)(id, SEL))objc_msgSend)((id)item_cls, sel_registerName("alloc"));
     title_item = ((id (*)(id, SEL, id, SEL, id))objc_msgSend)(
         title_item, sel_registerName("initWithTitle:action:keyEquivalent:"),
-        nsstring_from_utf8("Hyperemia"), NULL, nsstring_from_utf8(""));
+        bl_nsstr("Hyperemia"), NULL, bl_nsstr(""));
     ((void (*)(id, SEL, bool))objc_msgSend)(title_item, sel_registerName("setEnabled:"), false);
     ((void (*)(id, SEL, id))objc_msgSend)(menu, sel_registerName("addItem:"), title_item);
 
@@ -847,7 +1044,7 @@ static id bl_setup_status_bar(id app) {
     id cfg_item = ((id (*)(id, SEL))objc_msgSend)((id)item_cls, sel_registerName("alloc"));
     cfg_item = ((id (*)(id, SEL, id, SEL, id))objc_msgSend)(
         cfg_item, sel_registerName("initWithTitle:action:keyEquivalent:"),
-        nsstring_from_utf8("Configure Shortcuts\xE2\x80\xA6"), sel_registerName("openSettings:"), nsstring_from_utf8(","));
+        bl_nsstr("Configure Shortcuts\xE2\x80\xA6"), sel_registerName("openSettings:"), bl_nsstr(","));
     ((void (*)(id, SEL, id))objc_msgSend)(cfg_item, sel_registerName("setTarget:"), target);
     ((void (*)(id, SEL, id))objc_msgSend)(menu, sel_registerName("addItem:"), cfg_item);
 
@@ -857,7 +1054,7 @@ static id bl_setup_status_bar(id app) {
     id quit_item = ((id (*)(id, SEL))objc_msgSend)((id)item_cls, sel_registerName("alloc"));
     quit_item = ((id (*)(id, SEL, id, SEL, id))objc_msgSend)(
         quit_item, sel_registerName("initWithTitle:action:keyEquivalent:"),
-        nsstring_from_utf8("Quit Hyperemia"), sel_registerName("terminate:"), nsstring_from_utf8("q"));
+        bl_nsstr("Quit Hyperemia"), sel_registerName("terminate:"), bl_nsstr("q"));
     ((void (*)(id, SEL, id))objc_msgSend)(quit_item, sel_registerName("setTarget:"), app);
     ((void (*)(id, SEL, id))objc_msgSend)(menu, sel_registerName("addItem:"), quit_item);
 
@@ -881,7 +1078,6 @@ int32_t bl_run_event_loop(BlEventCallback cb, void *ctx, uint8_t head_insert) {
     memset(&st, 0, sizeof(st));
     st.cb = cb;
     st.ctx = ctx;
-    bl_ui_set_live_engine(ctx);
 
     CGEventMask mask =
         CGEventMaskBit(kCGEventKeyDown) |
@@ -903,6 +1099,11 @@ int32_t bl_run_event_loop(BlEventCallback cb, void *ctx, uint8_t head_insert) {
         return -1;
     }
     st.tap = tap;
+    bl_write_daemon_pid();
+    if (!g_atexit_registered) {
+        g_atexit_registered = true;
+        atexit(bl_atexit_cleanup);
+    }
     bl_log("run_event_loop: started (head_insert=%u, registered_apps=%d)",
            (unsigned)head_insert, (int)g_app_count);
 
@@ -928,7 +1129,6 @@ int32_t bl_run_event_loop(BlEventCallback cb, void *ctx, uint8_t head_insert) {
     dispatch_source_set_event_handler(sigusr1_src, ^{
         int32_t n = bl_blood_reload_config(ctx);
         bl_log("reload: SIGUSR1 reloaded config (shortcuts=%d)", (int)n);
-        bl_ui_notify_reloaded();
     });
     dispatch_resume(sigint_src);
     dispatch_resume(sigterm_src);
@@ -949,7 +1149,7 @@ int32_t bl_run_event_loop(BlEventCallback cb, void *ctx, uint8_t head_insert) {
     CFRelease(tap);
     g_active_loop = NULL;
 
-    bl_post_modifier_release();
+    bl_blood_post_modifier_release();
     objc_autoreleasePoolPop(pool);
     return 0;
 }

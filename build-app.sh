@@ -13,7 +13,6 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/bin"
 cp "$DIR/hyperemia" "$APP/Contents/MacOS/Hyperemia"
 ln -sf "../../MacOS/Hyperemia" "$APP/Contents/Resources/bin/hyperemia"
-cp "$DIR/ui/index.html" "$APP/Contents/Resources/ui.html"
 cp "$DIR/AGENTS.md" "$APP/Contents/Resources/AGENTS.md"
 cp "$DIR/assets/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp "$DIR/assets/menubarTemplate.png" "$APP/Contents/Resources/menubarTemplate.png"
@@ -31,9 +30,9 @@ cat > "$APP/Contents/Info.plist" << 'EOF'
     <key>CFBundleIdentifier</key>
     <string>dev.blood.hyperemia</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>3</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.1</string>
+    <string>0.2.0</string>
     <key>CFBundleExecutable</key>
     <string>Hyperemia</string>
     <key>CFBundleIconFile</key>
@@ -58,6 +57,7 @@ else
 fi
 
 INSTALL_APP="/Applications/Hyperemia.app"
+pkill -KILL -f "Hyperemia ui" 2>/dev/null || true
 pkill -TERM -x Hyperemia 2>/dev/null || true
 sleep 0.3
 rm -rf "$INSTALL_APP"

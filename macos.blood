@@ -1,0 +1,96 @@
+namespace hyperemia
+
+/// Direct bindings to macOS CoreGraphics, CoreFoundation, and ApplicationServices frameworks.
+/// No C wrapper needed — Blood links directly against Apple system frameworks.
+@repr(transparent) @derive(Copy)
+pub struct CfRef {
+    priv raw: u64
+}
+
+pub extern service MacOS {
+    fn ax_is_trusted() -> u8 = "AXIsProcessTrusted"
+    fn cf_release(obj: CfRef) = "CFRelease"
+    fn cg_event_create(src: Option<CfRef>) -> Option<CfRef> = "CGEventCreate"
+    fn cg_event_create_key(src: Option<CfRef>, virtual_key: u16, key_down: u8) -> Option<CfRef> = "CGEventCreateKeyboardEvent"
+    fn cg_event_set_type(ev: CfRef, ev_type: u32) = "CGEventSetType"
+    fn cg_event_set_flags(ev: CfRef, flags: u64) = "CGEventSetFlags"
+    fn cg_event_set_int_field(ev: CfRef, field: u32, val: i64) = "CGEventSetIntegerValueField"
+    fn cg_event_post(tap: u32, ev: CfRef) = "CGEventPost"
+}
+
+const CG_HID_EVENT_TAP: u32 = 0
+const CG_EVENT_FLAGS_CHANGED: u32 = 12
+const CG_FIELD_KEYCODE: u32 = 9
+const CG_FIELD_USER_DATA: u32 = 42
+const SYNTHETIC_TAG: i64 = 0x424C4448
+
+/// Pure-Blood synthetic Escape key press (called directly from Blood or exported to C).
+@export("bl_blood_post_escape")
+pub fn blood_post_escape() {
+    provide { MacOS } {
+        if MacOS.cg_event_create_key(.None, 53, 1) is .Some(down) {
+            MacOS.cg_event_set_flags(down, 0)
+            MacOS.cg_event_set_int_field(down, CG_FIELD_USER_DATA, SYNTHETIC_TAG)
+            MacOS.cg_event_post(CG_HID_EVENT_TAP, down)
+            MacOS.cf_release(down)
+        }
+        if MacOS.cg_event_create_key(.None, 53, 0) is .Some(up) {
+            MacOS.cg_event_set_flags(up, 0)
+            MacOS.cg_event_set_int_field(up, CG_FIELD_USER_DATA, SYNTHETIC_TAG)
+            MacOS.cg_event_post(CG_HID_EVENT_TAP, up)
+            MacOS.cf_release(up)
+        }
+    }
+}
+
+/// Pure-Blood synthetic Left Command modifier release.
+@export("bl_blood_post_modifier_release")
+pub fn blood_post_modifier_release() {
+    provide { MacOS } {
+        if MacOS.cg_event_create(.None) is .Some(ev) {
+            MacOS.cg_event_set_type(ev, CG_EVENT_FLAGS_CHANGED)
+            MacOS.cg_event_set_flags(ev, 0)
+            MacOS.cg_event_set_int_field(ev, CG_FIELD_KEYCODE, 55)
+            MacOS.cg_event_set_int_field(ev, CG_FIELD_USER_DATA, SYNTHETIC_TAG)
+            MacOS.cg_event_post(CG_HID_EVENT_TAP, ev)
+            MacOS.cf_release(ev)
+        }
+    }
+}
+
+/// Launches an app via macOS `/usr/bin/open` using Blood's native `std.sys.Process`.
+@export("bl_blood_spawn_open")
+pub fn blood_spawn_open(target_bytes: [u8]) -> i32 {
+    provide { std.sys.Host } {
+        let target = std.text.from_utf8_slice(target_bytes) catch { _ => return -1 }
+        if target.is_empty() { return -1 }
+
+        let arg = if target.starts_with("~/") {
+            let home = std.sys.Env.var("HOME") ?? ""
+            if !home.is_empty() {
+                let rest = target[2..target.len()].clone()
+                std.path.join(home, rest)
+            } else {
+                target.clone()
+            }
+        } else {
+            target.clone()
+        }
+
+        let is_path = arg.starts_with("/") || ascii_lower(arg).ends_with(".app")
+        let is_bundle_id = !is_path && arg.contains(".") && !arg.contains(" ") && !arg.contains("/")
+
+        let cmd = std.sys.command("/usr/bin/open")
+        if is_path {
+            cmd.args.push(arg)
+        } else if is_bundle_id {
+            cmd.args.push("-b")
+            cmd.args.push(arg)
+        } else {
+            cmd.args.push("-a")
+            cmd.args.push(arg)
+        }
+        let _ = std.sys.Process.run(cmd) catch { _ => return -2 }
+        0
+    }
+}

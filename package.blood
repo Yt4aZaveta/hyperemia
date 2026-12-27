@@ -1,11 +1,25 @@
 Package {
     name: "hyperemia"
     entry: "hyperemia.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
     ffi: Ffi {
-        symbols: ["bl_*"]
+        symbols: [
+            "bl_*",
+            "AXIsProcessTrusted",
+            "CFRelease",
+            "CGEventCreate",
+            "CGEventCreateKeyboardEvent",
+            "CGEventSetType",
+            "CGEventSetFlags",
+            "CGEventSetIntegerValueField",
+            "CGEventPost"
+        ]
         macos: Link {
-            c_sources: ["native/macos_bridge.c", "native/ui_window.c"]
-            frameworks: ["ApplicationServices", "CoreFoundation", "CoreGraphics", "IOKit", "Cocoa", "WebKit"]
+            c_sources: ["native/macos_bridge.c"]
+            frameworks: ["ApplicationServices", "CoreFoundation", "CoreGraphics", "IOKit", "Cocoa"]
         }
     }
 }

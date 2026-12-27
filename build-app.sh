@@ -31,9 +31,9 @@ cat > "$APP/Contents/Info.plist" << 'EOF'
     <key>CFBundleIdentifier</key>
     <string>dev.blood.hyperemia</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>0.1.1</string>
     <key>CFBundleExecutable</key>
     <string>Hyperemia</string>
     <key>CFBundleIconFile</key>

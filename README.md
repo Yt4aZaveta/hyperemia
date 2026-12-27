@@ -42,7 +42,7 @@ Press one shortcut to **launch an app or instantly focus it** (including across 
 
 ### From DMG (macOS 15+ Apple Silicon)
 
-1. Download **`Hyperemia-0.1.0-arm64.dmg`** from [Releases](https://github.com/Yt4aZaveta/hyperemia/releases/latest).
+1. Download the latest **`Hyperemia-*-arm64.dmg`** from [Releases](https://github.com/Yt4aZaveta/hyperemia/releases/latest).
 2. Open the DMG and drag **Hyperemia.app** into **Applications**.
 3. If macOS Gatekeeper warns about an unsigned/local app, remove the quarantine attribute once:
    ```bash

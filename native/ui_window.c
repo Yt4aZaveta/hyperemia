@@ -511,11 +511,53 @@ static id bl_resolve_ui_html_url(void) {
     return nil;
 }
 
+static void bl_install_edit_menu(id app) {
+    static bool installed = false;
+    if (installed) return;
+    installed = true;
+
+    Class menu_cls = objc_getClass("NSMenu");
+    Class item_cls = objc_getClass("NSMenuItem");
+
+    id main_menu = ((id (*)(id, SEL))objc_msgSend)((id)menu_cls, sel_registerName("alloc"));
+    main_menu = ((id (*)(id, SEL, id))objc_msgSend)(main_menu, sel_registerName("initWithTitle:"), nsstr(""));
+
+    id edit_item = ((id (*)(id, SEL))objc_msgSend)((id)item_cls, sel_registerName("alloc"));
+    edit_item = ((id (*)(id, SEL, id, SEL, id))objc_msgSend)(
+        edit_item, sel_registerName("initWithTitle:action:keyEquivalent:"), nsstr("Edit"), NULL, nsstr(""));
+
+    id edit_menu = ((id (*)(id, SEL))objc_msgSend)((id)menu_cls, sel_registerName("alloc"));
+    edit_menu = ((id (*)(id, SEL, id))objc_msgSend)(edit_menu, sel_registerName("initWithTitle:"), nsstr("Edit"));
+
+    struct { const char *title; const char *sel; const char *key; unsigned long mods; } items[] = {
+        { "Undo",       "undo:",       "z", 1UL << 20 },
+        { "Redo",       "redo:",       "z", (1UL << 20) | (1UL << 17) },
+        { "Cut",        "cut:",        "x", 1UL << 20 },
+        { "Copy",       "copy:",       "c", 1UL << 20 },
+        { "Paste",      "paste:",      "v", 1UL << 20 },
+        { "Select All", "selectAll:",  "a", 1UL << 20 },
+    };
+    for (size_t i = 0; i < sizeof(items) / sizeof(items[0]); i++) {
+        id mi = ((id (*)(id, SEL))objc_msgSend)((id)item_cls, sel_registerName("alloc"));
+        mi = ((id (*)(id, SEL, id, SEL, id))objc_msgSend)(
+            mi, sel_registerName("initWithTitle:action:keyEquivalent:"),
+            nsstr(items[i].title), sel_registerName(items[i].sel), nsstr(items[i].key));
+        ((void (*)(id, SEL, unsigned long))objc_msgSend)(
+            mi, sel_registerName("setKeyEquivalentModifierMask:"), items[i].mods);
+        ((void (*)(id, SEL, id))objc_msgSend)(edit_menu, sel_registerName("addItem:"), mi);
+    }
+
+    ((void (*)(id, SEL, id))objc_msgSend)(edit_item, sel_registerName("setSubmenu:"), edit_menu);
+    ((void (*)(id, SEL, id))objc_msgSend)(main_menu, sel_registerName("addItem:"), edit_item);
+    ((void (*)(id, SEL, id))objc_msgSend)(app, sel_registerName("setMainMenu:"), main_menu);
+}
+
 void bl_ui_open_window(void) {
     void *pool = objc_autoreleasePoolPush();
 
     Class app_cls = objc_getClass("NSApplication");
     id app = ((id (*)(id, SEL))objc_msgSend)((id)app_cls, sel_registerName("sharedApplication"));
+    bl_install_edit_menu(app);
 
     if (!g_window) {
         CGRect frame = CGRectMake(0, 0, 780, 580);

@@ -1171,6 +1171,53 @@
     if (row) startRecording(row.getAttribute("data-id"));
   });
 
+  function bindInputEditingShortcuts(inputEl, onChange) {
+    inputEl.addEventListener("keydown", (e) => {
+      if (recordingAppId) return;
+      // Cmd+A (layout-independent via e.code)
+      if (e.metaKey && !e.ctrlKey && !e.altKey && e.code === "KeyA") {
+        inputEl.select();
+        e.preventDefault();
+        return;
+      }
+      // macOS / Readline Ctrl shortcuts inside text inputs
+      if (e.ctrlKey && !e.metaKey && !e.altKey) {
+        const val = inputEl.value;
+        const start = inputEl.selectionStart ?? val.length;
+        const end = inputEl.selectionEnd ?? val.length;
+        if (e.code === "KeyU") {
+          inputEl.value = val.slice(end);
+          inputEl.setSelectionRange(0, 0);
+          onChange();
+          e.preventDefault();
+        } else if (e.code === "KeyK") {
+          inputEl.value = val.slice(0, start);
+          inputEl.setSelectionRange(start, start);
+          onChange();
+          e.preventDefault();
+        } else if (e.code === "KeyW") {
+          const before = val.slice(0, start).replace(/\S+\s*$/, "");
+          inputEl.value = before + val.slice(end);
+          inputEl.setSelectionRange(before.length, before.length);
+          onChange();
+          e.preventDefault();
+        } else if (e.code === "KeyA") {
+          inputEl.setSelectionRange(0, 0);
+          e.preventDefault();
+        } else if (e.code === "KeyE") {
+          inputEl.setSelectionRange(val.length, val.length);
+          e.preventDefault();
+        }
+      }
+    });
+  }
+
+  bindInputEditingShortcuts(searchEl, () => {
+    if (recordingAppId) stopRecording();
+    render();
+  });
+  bindInputEditingShortcuts(dirInput, () => {});
+
   searchEl.addEventListener("input", () => {
     if (recordingAppId) stopRecording();
     render();

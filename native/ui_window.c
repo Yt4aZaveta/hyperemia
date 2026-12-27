@@ -354,6 +354,13 @@ static void bl_push_init_to_js(void) {
     free(js.data);
 }
 
+void bl_ui_notify_reloaded(void) {
+    bl_invalidate_apps_cache();
+    if (g_window && g_webview) {
+        bl_push_init_to_js();
+    }
+}
+
 void bl_ui_on_recorded_key(uint16_t key_code, uint16_t mods) {
     char js[128];
     snprintf(js, sizeof(js), "window.__blRecorded && window.__blRecorded(%u, %u);",

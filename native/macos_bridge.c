@@ -6,6 +6,7 @@
 #include <IOKit/hidsystem/IOHIDParameter.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
+#include <libproc.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <signal.h>
@@ -28,9 +29,64 @@ extern void objc_autoreleasePoolPop(void *pool);
 /* UI window hooks implemented in ui_window.c */
 extern void bl_ui_set_live_engine(void *engine_ctx);
 extern void bl_ui_open_window(void);
+extern void bl_ui_notify_reloaded(void);
 extern void bl_ui_on_recorded_key(uint16_t key_code, uint16_t mods);
 extern void bl_ui_on_recorded_cancel(void);
 extern void bl_ui_on_recorded_clear(void);
+
+/* Exported from Blood (main.blood) */
+extern int32_t bl_blood_reload_config(void *engine_state);
+
+int32_t bl_notify_running_daemon(void) {
+    pid_t self_pid = getpid();
+    int buf_size = proc_listpids(PROC_ALL_PIDS, 0, NULL, 0);
+    if (buf_size <= 0) return 0;
+    pid_t *pids = (pid_t *)malloc((size_t)buf_size);
+    if (!pids) return 0;
+    int actual = proc_listpids(PROC_ALL_PIDS, 0, pids, buf_size);
+    int count = actual / (int)sizeof(pid_t);
+    int notified = 0;
+    char pathbuf[PROC_PIDPATHINFO_MAXSIZE];
+    for (int i = 0; i < count; i++) {
+        pid_t p = pids[i];
+        if (p <= 0 || p == self_pid) continue;
+        if (proc_pidpath(p, pathbuf, sizeof(pathbuf)) <= 0) continue;
+        const char *slash = strrchr(pathbuf, '/');
+        const char *base = slash ? slash + 1 : pathbuf;
+        if (strcmp(base, "Hyperemia") == 0 || strcmp(base, "hyperemia") == 0) {
+            if (kill(p, SIGUSR1) == 0) {
+                notified++;
+            }
+        }
+    }
+    free(pids);
+    return notified;
+}
+
+int32_t bl_find_running_daemon_pid(void) {
+    pid_t self_pid = getpid();
+    int buf_size = proc_listpids(PROC_ALL_PIDS, 0, NULL, 0);
+    if (buf_size <= 0) return 0;
+    pid_t *pids = (pid_t *)malloc((size_t)buf_size);
+    if (!pids) return 0;
+    int actual = proc_listpids(PROC_ALL_PIDS, 0, pids, buf_size);
+    int count = actual / (int)sizeof(pid_t);
+    int32_t found = 0;
+    char pathbuf[PROC_PIDPATHINFO_MAXSIZE];
+    for (int i = 0; i < count; i++) {
+        pid_t p = pids[i];
+        if (p <= 0 || p == self_pid) continue;
+        if (proc_pidpath(p, pathbuf, sizeof(pathbuf)) <= 0) continue;
+        const char *slash = strrchr(pathbuf, '/');
+        const char *base = slash ? slash + 1 : pathbuf;
+        if (strcmp(base, "Hyperemia") == 0 || strcmp(base, "hyperemia") == 0) {
+            found = (int32_t)p;
+            break;
+        }
+    }
+    free(pids);
+    return found;
+}
 
 static volatile bool g_recording_shortcut = false;
 
@@ -856,26 +912,36 @@ int32_t bl_run_event_loop(BlEventCallback cb, void *ctx, uint8_t head_insert) {
     CFRunLoopAddSource(loop, source, kCFRunLoopCommonModes);
     CGEventTapEnable(tap, true);
 
-    /* Stop cleanly on SIGINT / SIGTERM so atexit restores CapsLock remap. */
+    /* Stop cleanly on SIGINT / SIGTERM; reload config live on SIGUSR1. */
     signal(SIGINT, SIG_IGN);
     signal(SIGTERM, SIG_IGN);
+    signal(SIGUSR1, SIG_IGN);
     dispatch_source_t sigint_src = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0, dispatch_get_main_queue());
     dispatch_source_t sigterm_src = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_main_queue());
+    dispatch_source_t sigusr1_src = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGUSR1, 0, dispatch_get_main_queue());
     dispatch_source_set_event_handler(sigint_src, ^{
         ((void (*)(id, SEL, id))objc_msgSend)(app, sel_registerName("terminate:"), nil);
     });
     dispatch_source_set_event_handler(sigterm_src, ^{
         ((void (*)(id, SEL, id))objc_msgSend)(app, sel_registerName("terminate:"), nil);
     });
+    dispatch_source_set_event_handler(sigusr1_src, ^{
+        int32_t n = bl_blood_reload_config(ctx);
+        bl_log("reload: SIGUSR1 reloaded config (shortcuts=%d)", (int)n);
+        bl_ui_notify_reloaded();
+    });
     dispatch_resume(sigint_src);
     dispatch_resume(sigterm_src);
+    dispatch_resume(sigusr1_src);
 
     ((void (*)(id, SEL))objc_msgSend)(app, sel_registerName("run"));
 
     dispatch_source_cancel(sigint_src);
     dispatch_source_cancel(sigterm_src);
+    dispatch_source_cancel(sigusr1_src);
     dispatch_release(sigint_src);
     dispatch_release(sigterm_src);
+    dispatch_release(sigusr1_src);
 
     CGEventTapEnable(tap, false);
     CFRunLoopRemoveSource(loop, source, kCFRunLoopCommonModes);

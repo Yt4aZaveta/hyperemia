@@ -79,22 +79,32 @@ cd hyperemia
 
 > **Tip (keeping permissions across rebuilds):** create a local self-signed Code Signing certificate in `login.keychain` and pass `HYPEREMIA_SIGN_ID="Your Cert Name" ./build-app.sh` so macOS TCC ties the permission to your certificate instead of the binary's ad-hoc `cdhash`.
 
-## CLI Usage
+## CLI & AI Agent Integration
+
+A full CLI is bundled directly inside `Hyperemia.app` alongside an agent guide ([AGENTS.md](AGENTS.md), also copied to `/Applications/Hyperemia.app/Contents/Resources/AGENTS.md`):
 
 ```bash
-# Manage shortcuts from the terminal
-./hyperemia add hyper+t com.apple.Terminal
-./hyperemia add hyper+f com.apple.finder
-./hyperemia add cmd+alt+s Safari
-./hyperemia list
-./hyperemia remove cmd+alt+s
+HYPEREMIA="/Applications/Hyperemia.app/Contents/Resources/bin/hyperemia"
 
-# Configure Hyper key
-./hyperemia hyper on --shift=on --quick-press=escape
+# Inspect status and config as JSON
+"$HYPEREMIA" status --json
+"$HYPEREMIA" list --json
 
-# Check Accessibility status
-./hyperemia check
+# Add/remove shortcuts (live-reloads running Hyperemia.app via SIGUSR1)
+"$HYPEREMIA" add hyper+t com.apple.Terminal
+"$HYPEREMIA" add hyper+f com.apple.finder
+"$HYPEREMIA" remove cmd+alt+s
+
+# Configure Hyper key & application folders live
+"$HYPEREMIA" hyper on --key=capslock --shift=on --quick-press=escape
+"$HYPEREMIA" dirs add ~/Applications
+
+# Focus an app immediately or force-reload config
+"$HYPEREMIA" focus com.apple.finder
+"$HYPEREMIA" reload
 ```
+
+See [AGENTS.md](AGENTS.md) for the complete automation reference.
 
 ## Architecture
 

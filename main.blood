@@ -7,11 +7,23 @@ extern service Native {
     fn clear_apps() = "bl_clear_apps"
     fn register_app(idx: i32, app: [u8]) = "bl_register_app"
     fn launch_or_focus(app: [u8]) -> i32 = "bl_launch_or_focus"
+    fn notify_running_daemon() -> i32 = "bl_notify_running_daemon"
+    fn find_running_daemon_pid() -> i32 = "bl_find_running_daemon_pid"
     fn run_event_loop(
         cb: fn(EventInput, mut EventDecision, mut EngineState),
         mut ctx: EngineState,
         head_insert: u8
     ) -> i32 = "bl_run_event_loop"
+}
+
+@derive(std.Json)
+struct StatusReport {
+    running: bool
+    pid: i32
+    accessibility_trusted: bool
+    config_path: str
+    shortcuts_count: u64
+    hyper: HyperConfig
 }
 
 fn sync_engine_from_config(cfg: Config, mut state: EngineState) -> u64 needs { Native, std.sys.Stdio } {
@@ -158,6 +170,25 @@ pub fn blood_get_app_dirs_nl(mut out_buf: [u8]) -> i32 {
     }
 }
 
+@export("bl_blood_reload_config")
+pub fn blood_reload_config(mut state: EngineState) -> i32 {
+    provide { std.sys.Host, Native } {
+        let was_capslock_remap = state.hyper_enabled != 0 && state.hyper_key_kind == 0
+        let path = config_path()
+        let cfg = load_config(path) catch { _ => return -1 }
+        let count = sync_engine_from_config(cfg, mut state)
+        state.hyper_active = 0
+        state.hyper_used = 0
+        let need_capslock_remap = cfg.hyper.enabled && hyper_key_to_code(cfg.hyper.key) == 0
+        if need_capslock_remap && !was_capslock_remap {
+            let _ = Native.enable_capslock_remap()
+        } else if !need_capslock_remap && was_capslock_remap {
+            let _ = Native.restore_capslock_remap()
+        }
+        count.to_i32()
+    }
+}
+
 @export("bl_blood_set_app_dirs")
 pub fn blood_set_app_dirs(dirs_nl_bytes: [u8]) -> i32 {
     provide { std.sys.Host } {
@@ -201,14 +232,23 @@ Usage:
   hyperemia remove <shortcut>
       Remove a shortcut binding.
 
-  hyperemia list
+  hyperemia list [--json]
       Show Hyper key settings and all configured shortcuts.
 
-  hyperemia hyper [on|off] [--shift=on|off] [--quick-press=none|escape|capslock]
-      Configure CapsLock Hyper key behavior.
+  hyperemia status [--json]
+      Show daemon PID, Accessibility trust, and active config summary.
+
+  hyperemia hyper [on|off] [--key=capslock|right_command|right_option|right_control|left_control|right_shift] [--shift=on|off] [--quick-press=none|escape|capslock]
+      Configure Hyper key behavior (live-reloads running app).
+
+  hyperemia dirs [list|add <path>|remove <path>|reset]
+      Manage application search folders (live-reloads running app).
+
+  hyperemia reload
+      Signal running Hyperemia.app to reload config.json immediately.
 
   hyperemia focus <app>
-      Immediately launch or focus an app (handy for testing).
+      Immediately launch or focus an app.
 
   hyperemia check
       Check macOS Accessibility permissions.
@@ -235,7 +275,43 @@ Supported physical keys (matched by hardware keyCode, works on EN/RU/any layout)
 """)
 }
 
-fn cmd_list(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+fn has_flag(args: Vec<str>, flag: str) -> bool {
+    for a in args {
+        if a == flag { return true }
+    }
+    false
+}
+
+fn cmd_status(path: str, as_json: bool) -> u8 needs { Native, std.sys.Fs, std.sys.Stdio } {
+    let cfg = load_config(path) catch { _ => Config {} }
+    let pid = Native.find_running_daemon_pid()
+    let trusted = Native.is_accessibility_trusted(0) != 0
+    if as_json {
+        let rep = StatusReport {
+            running: pid > 0
+            pid
+            accessibility_trusted: trusted
+            config_path: path.clone()
+            shortcuts_count: cfg.shortcuts.len()
+            hyper: cfg.hyper
+        }
+        let compact = std.json.encode<StatusReport>(rep)
+        let pretty = std.json.format_pretty(compact) catch { _ => compact }
+        print_out("$pretty\n")
+        return 0
+    }
+    let run_s = if pid > 0 { "yes (pid $pid)" } else { "no" }
+    let acc_s = if trusted { "granted" } else { "not granted" }
+    let hyp_s = if cfg.hyper.enabled { "on (${cfg.hyper.key})" } else { "off" }
+    print_out("Running: $run_s\n")
+    print_out("Accessibility: $acc_s\n")
+    print_out("Config: $path\n")
+    print_out("Hyper key: $hyp_s (include_shift=${cfg.hyper.include_shift}, quick_press=${cfg.hyper.quick_press})\n")
+    print_out("Shortcuts: ${cfg.shortcuts.len()}\n")
+    0
+}
+
+fn cmd_list(path: str, as_json: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let cfg = load_config(path) catch {
         std.sys.IoError { .. } => {
             std.sys.Stdio.eprintln("error: failed to read config at $path")
@@ -250,10 +326,16 @@ fn cmd_list(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             return 1
         }
     }
+    if as_json {
+        let compact = std.json.encode<Config>(cfg)
+        let pretty = std.json.format_pretty(compact) catch { _ => compact }
+        print_out("$pretty\n")
+        return 0
+    }
     let hyper_state = if cfg.hyper.enabled { "on" } else { "off" }
     let shift_state = if cfg.hyper.include_shift { "on" } else { "off" }
     print_out("Config: $path\n")
-    print_out("Hyper key (CapsLock): $hyper_state (include_shift: $shift_state, quick_press: ${cfg.hyper.quick_press})\n")
+    print_out("Hyper key (${cfg.hyper.key}): $hyper_state (include_shift: $shift_state, quick_press: ${cfg.hyper.quick_press})\n")
     if cfg.shortcuts.is_empty() {
         print_out("Shortcuts: (none)\n")
         print_out("Tip: run `hyperemia add hyper+t Terminal`\n")
@@ -266,7 +348,7 @@ fn cmd_list(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     0
 }
 
-fn cmd_add(path: str, raw_shortcut: str, app: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+fn cmd_add(path: str, raw_shortcut: str, app: str) -> u8 needs { Native, std.sys.Fs, std.sys.Stdio } {
     let parsed = parse_shortcut(raw_shortcut) catch {
         e => {
             std.sys.Stdio.eprintln("error: ${parse_error_message(e)}")
@@ -303,15 +385,17 @@ fn cmd_add(path: str, raw_shortcut: str, app: str) -> u8 needs { std.sys.Fs, std
             return 1
         }
     }
-    if updated {
-        print_out("Updated: $canonical -> $app\n")
+    let reloaded = Native.notify_running_daemon()
+    let verb = if updated { "Updated" } else { "Added" }
+    if reloaded > 0 {
+        print_out("$verb: $canonical -> $app (reloaded running Hyperemia)\n")
     } else {
-        print_out("Added: $canonical -> $app\n")
+        print_out("$verb: $canonical -> $app\n")
     }
     0
 }
 
-fn cmd_remove(path: str, raw_shortcut: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+fn cmd_remove(path: str, raw_shortcut: str) -> u8 needs { Native, std.sys.Fs, std.sys.Stdio } {
     let canonical = match try parse_shortcut(raw_shortcut) {
         .Ok(p) => format_shortcut(p)
         .Err(_) => ascii_lower(raw_shortcut.trim())
@@ -346,11 +430,16 @@ fn cmd_remove(path: str, raw_shortcut: str) -> u8 needs { std.sys.Fs, std.sys.St
             return 1
         }
     }
-    print_out("Removed: $canonical\n")
+    let reloaded = Native.notify_running_daemon()
+    if reloaded > 0 {
+        print_out("Removed: $canonical (reloaded running Hyperemia)\n")
+    } else {
+        print_out("Removed: $canonical\n")
+    }
     0
 }
 
-fn cmd_hyper(path: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+fn cmd_hyper(path: str, args: Vec<str>) -> u8 needs { Native, std.sys.Fs, std.sys.Stdio } {
     let cfg = load_config(path) catch {
         _ => Config {}
     }
@@ -360,6 +449,9 @@ fn cmd_hyper(path: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio 
             cfg.hyper.enabled = true
         } else if a == "off" || a == "disable" {
             cfg.hyper.enabled = false
+        } else if a.starts_with("--key=") {
+            let k = a[6..a.len()]
+            cfg.hyper.key = hyper_code_to_name(hyper_key_to_code(k))
         } else if a == "--shift=on" {
             cfg.hyper.include_shift = true
         } else if a == "--shift=off" {
@@ -381,10 +473,98 @@ fn cmd_hyper(path: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio 
             return 1
         }
     }
+    let reloaded = Native.notify_running_daemon()
     let st = if cfg.hyper.enabled { "on" } else { "off" }
     let sh = if cfg.hyper.include_shift { "on" } else { "off" }
-    print_out("Hyper key (CapsLock): $st (include_shift: $sh, quick_press: ${cfg.hyper.quick_press})\n")
+    let suffix = if reloaded > 0 { " (reloaded running Hyperemia)" } else { "" }
+    print_out("Hyper key (${cfg.hyper.key}): $st (include_shift: $sh, quick_press: ${cfg.hyper.quick_press})$suffix\n")
     0
+}
+
+fn cmd_dirs(path: str, args: Vec<str>) -> u8 needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let cfg = load_config(path) catch { _ => Config {} }
+    let sub = if args.len() > 1 { ascii_lower(args[1].trim()) } else { "list" }
+    match sub {
+        "list" | "ls" => {
+            let dirs = if cfg.app_dirs.is_empty() { default_app_dirs() } else { cfg.app_dirs }
+            for d in dirs {
+                print_out("$d\n")
+            }
+            0
+        }
+        "add" => {
+            if args.len() < 3 {
+                std.sys.Stdio.eprintln("usage: hyperemia dirs add <path>")
+                return 1
+            }
+            let dirs = if cfg.app_dirs.is_empty() { default_app_dirs() } else { cfg.app_dirs }
+            let target = args[2].trim()
+            if !dirs.contains(target) {
+                dirs.push(target.clone())
+            }
+            cfg.app_dirs = move dirs
+            save_config(path, cfg) catch {
+                _ => {
+                    std.sys.Stdio.eprintln("error: failed to save config to $path")
+                    return 1
+                }
+            }
+            let _ = Native.notify_running_daemon()
+            print_out("Added folder: $target\n")
+            0
+        }
+        "remove" | "rm" => {
+            if args.len() < 3 {
+                std.sys.Stdio.eprintln("usage: hyperemia dirs remove <path>")
+                return 1
+            }
+            let dirs = if cfg.app_dirs.is_empty() { default_app_dirs() } else { cfg.app_dirs }
+            let target = args[2].trim()
+            let next: Vec<str> = []
+            for d in dirs {
+                if d != target {
+                    next.push(d.clone())
+                }
+            }
+            cfg.app_dirs = move next
+            save_config(path, cfg) catch {
+                _ => {
+                    std.sys.Stdio.eprintln("error: failed to save config to $path")
+                    return 1
+                }
+            }
+            let _ = Native.notify_running_daemon()
+            print_out("Removed folder: $target\n")
+            0
+        }
+        "reset" => {
+            cfg.app_dirs = []
+            save_config(path, cfg) catch {
+                _ => {
+                    std.sys.Stdio.eprintln("error: failed to save config to $path")
+                    return 1
+                }
+            }
+            let _ = Native.notify_running_daemon()
+            print_out("Reset application folders to defaults\n")
+            0
+        }
+        _ => {
+            std.sys.Stdio.eprintln("usage: hyperemia dirs [list|add <path>|remove <path>|reset]")
+            1
+        }
+    }
+}
+
+fn cmd_reload() -> u8 needs { Native, std.sys.Stdio } {
+    let n = Native.notify_running_daemon()
+    if n > 0 {
+        print_out("Reloaded $n running Hyperemia instance(s)\n")
+        0
+    } else {
+        std.sys.Stdio.eprintln("Hyperemia is not running")
+        1
+    }
 }
 
 fn cmd_check() -> u8 needs { Native, std.sys.Stdio } {
@@ -476,7 +656,10 @@ pub fn main() -> u8 {
                 0
             }
             "check" => cmd_check()
-            "list" | "ls" => cmd_list(path)
+            "status" => cmd_status(path, has_flag(args, "--json"))
+            "list" | "ls" => cmd_list(path, has_flag(args, "--json"))
+            "reload" => cmd_reload()
+            "dirs" => cmd_dirs(path, args)
             "add" => {
                 if args.len() < 3 {
                     std.sys.Stdio.eprintln("usage: hyperemia add <shortcut> <app>")

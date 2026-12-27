@@ -15,6 +15,7 @@ STAGING="$(mktemp -d /tmp/hyperemia-dmg.XXXXXX)"
 trap 'rm -rf "$STAGING"' EXIT
 
 ditto /Applications/Hyperemia.app "$STAGING/Hyperemia.app"
+cp "$DIR/AGENTS.md" "$STAGING/AGENTS.md"
 ln -s /Applications "$STAGING/Applications"
 
 rm -f "$DMG_PATH"

@@ -1,0 +1,1348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HYPEREMIA</title>
+<style>
+  :root {
+    --bs-ground: #0a0a0a;
+    --bs-surface: #0f0e0e;
+    --bs-surface-hi: #161514;
+    --bs-border: #23211e;
+    --bs-border-hi: #383531;
+    --bs-red: #dc1f3a;
+    --bs-kick: #f4475f;
+    --bs-ink: #f2f2f2;
+    --bs-ink-warm: #e3e1dd;
+    --bs-ink-2: #a2a2a2;
+    --bs-ink-3: #686868;
+    --bs-mono: "SF Mono", "IBM Plex Mono", ui-monospace, Menlo, monospace;
+    --bs-wordmark: Impact, "Arial Narrow", "DIN Condensed", sans-serif;
+  }
+
+  * {
+    box-sizing: border-box;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: var(--bs-ground);
+    color: var(--bs-ink);
+    font-family: var(--bs-mono);
+    font-size: 13px;
+    line-height: 1.5;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .shell {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    background: var(--bs-ground);
+  }
+
+  /* Draggable editorial masthead */
+  .masthead {
+    height: 52px;
+    padding: 0 20px 0 84px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--bs-border);
+    cursor: default;
+    flex-shrink: 0;
+  }
+
+  .wordmark-group {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    pointer-events: none;
+  }
+
+  .wordmark {
+    font-family: var(--bs-wordmark);
+    font-size: 25px;
+    letter-spacing: 0.04em;
+    color: var(--bs-ink);
+    line-height: 1;
+    text-transform: uppercase;
+    display: inline-flex;
+    align-items: baseline;
+  }
+
+  .wordmark-emia {
+    position: relative;
+    display: inline-block;
+    background: linear-gradient(180deg, #f4475f 0%, #dc1f3a 52%, #9e1125 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    filter: drop-shadow(0 0 8px rgba(220, 31, 58, 0.35));
+  }
+
+  .blood-drips {
+    position: absolute;
+    left: -1px;
+    right: -1px;
+    bottom: -10px;
+    width: calc(100% + 2px);
+    height: 12px;
+    overflow: visible;
+    pointer-events: none;
+  }
+
+  .stamp {
+    display: inline-block;
+    background: var(--bs-red);
+    color: #090909;
+    font-family: var(--bs-mono);
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    padding: 1px 6px;
+    border-radius: 2px;
+    transform: translateY(-2px);
+  }
+
+  .tabs {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+  }
+
+  .tab {
+    background: none;
+    border: none;
+    padding: 4px 0;
+    font-family: var(--bs-mono);
+    font-size: 11px;
+    letter-spacing: 0.10em;
+    text-transform: uppercase;
+    color: var(--bs-ink-3);
+    cursor: pointer;
+    border-bottom: 2px solid transparent;
+    transition: color 0.1s ease, border-color 0.1s ease;
+  }
+
+  .tab:hover {
+    color: var(--bs-ink-warm);
+  }
+
+  .tab.active {
+    color: var(--bs-ink);
+    border-bottom-color: var(--bs-red);
+  }
+
+  /* Views */
+  .view {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .view.hidden {
+    display: none;
+  }
+
+  /* Search prompt bar */
+  .prompt-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 20px;
+    border-bottom: 1px solid var(--bs-border);
+    background: var(--bs-surface);
+    flex-shrink: 0;
+  }
+
+  .prompt-sigil {
+    color: var(--bs-red);
+    font-weight: 800;
+    font-size: 14px;
+    flex-shrink: 0;
+  }
+
+  .prompt-input {
+    flex: 1;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--bs-ink);
+    font-family: var(--bs-mono);
+    font-size: 13.5px;
+    caret-color: var(--bs-red);
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  .prompt-input::placeholder {
+    color: var(--bs-ink-3);
+  }
+
+  .prompt-stat {
+    font-size: 11px;
+    color: var(--bs-ink-3);
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+  }
+
+  .prompt-stat b {
+    color: var(--bs-kick);
+    font-weight: 700;
+  }
+
+  /* Scrollable content */
+  .ledger {
+    flex: 1;
+    overflow-y: auto;
+    padding: 0;
+  }
+
+  .ledger::-webkit-scrollbar {
+    width: 6px;
+  }
+  .ledger::-webkit-scrollbar-track {
+    background: var(--bs-ground);
+  }
+  .ledger::-webkit-scrollbar-thumb {
+    background: var(--bs-border-hi);
+  }
+
+  .kicker {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 20px 6px;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--bs-ink-3);
+    border-bottom: 1px solid var(--bs-border);
+    background: var(--bs-ground);
+    position: sticky;
+    top: 0;
+    z-index: 2;
+  }
+
+  .kicker.hot .kicker-title {
+    color: var(--bs-kick);
+  }
+
+  .row {
+    display: grid;
+    grid-template-columns: 24px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 14px;
+    padding: 9px 20px;
+    border-bottom: 1px solid #171614;
+    cursor: pointer;
+    position: relative;
+    transition: background 0.08s ease;
+  }
+
+  .row:hover {
+    background: var(--bs-surface);
+  }
+
+  .row.selected {
+    background: var(--bs-surface-hi);
+    box-shadow: inset 3px 0 0 var(--bs-red);
+  }
+
+  .row.recording {
+    background: rgba(220, 31, 58, 0.12);
+    box-shadow: inset 3px 0 0 var(--bs-red), inset 0 1px 0 var(--bs-red), inset 0 -1px 0 var(--bs-red);
+  }
+
+  .icon {
+    width: 22px;
+    height: 22px;
+    object-fit: contain;
+    display: block;
+    filter: saturate(0.92);
+  }
+
+  .icon-fallback {
+    width: 22px;
+    height: 22px;
+    border: 1px solid var(--bs-border-hi);
+    background: var(--bs-surface-hi);
+    color: var(--bs-ink-2);
+    font-size: 11px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .meta {
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+  }
+
+  .name {
+    color: var(--bs-ink-warm);
+    font-weight: 600;
+    font-size: 13px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .row.selected .name {
+    color: var(--bs-ink);
+  }
+
+  .bid {
+    color: var(--bs-ink-3);
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .row.selected .bid {
+    color: var(--bs-ink-2);
+  }
+
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .binding {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+  }
+
+  .tok {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 22px;
+    height: 22px;
+    padding: 0 6px;
+    border-radius: 2px;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    background: #171614;
+    color: var(--bs-ink-warm);
+    border: 1px solid var(--bs-border-hi);
+    transition: border-color 0.1s ease;
+  }
+
+  .tok.hyper {
+    background: var(--bs-red);
+    border-color: var(--bs-red);
+    color: #090909;
+    font-weight: 800;
+    font-size: 12px;
+  }
+
+  .binding:hover .tok:not(.hyper) {
+    border-color: var(--bs-red);
+    color: var(--bs-ink);
+  }
+
+  .bind-btn {
+    background: transparent;
+    border: 1px solid var(--bs-border);
+    border-radius: 2px;
+    color: var(--bs-ink-3);
+    font-family: var(--bs-mono);
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    padding: 2px 9px;
+    cursor: pointer;
+    transition: all 0.1s ease;
+  }
+
+  .row:hover .bind-btn,
+  .row.selected .bind-btn {
+    color: var(--bs-ink-2);
+    border-color: var(--bs-border-hi);
+  }
+
+  .bind-btn:hover {
+    background: var(--bs-red);
+    border-color: var(--bs-red);
+    color: #090909;
+    font-weight: 700;
+  }
+
+  .rm-btn {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 2px;
+    color: var(--bs-ink-3);
+    font-family: var(--bs-mono);
+    font-size: 12px;
+    width: 22px;
+    height: 22px;
+    cursor: pointer;
+    opacity: 0;
+    transition: all 0.1s ease;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .row:hover .rm-btn,
+  .row.selected .rm-btn {
+    opacity: 1;
+  }
+
+  .rm-btn:hover {
+    color: var(--bs-kick);
+    border-color: var(--bs-red);
+    background: rgba(220, 31, 58, 0.12);
+  }
+
+  .rec-stamp {
+    background: var(--bs-red);
+    color: #090909;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    padding: 2px 9px;
+    border-radius: 2px;
+    animation: blink-stamp 0.9s steps(2, start) infinite;
+  }
+
+  @keyframes blink-stamp {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.65; }
+  }
+
+  .empty {
+    padding: 48px 20px;
+    text-align: center;
+    color: var(--bs-ink-3);
+    font-size: 12px;
+  }
+
+  /* Settings view */
+  .settings-body {
+    flex: 1;
+    overflow-y: auto;
+    padding-bottom: 24px;
+  }
+
+  .settings-body::-webkit-scrollbar {
+    width: 6px;
+  }
+  .settings-body::-webkit-scrollbar-thumb {
+    background: var(--bs-border-hi);
+  }
+
+  .setting-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 13px 20px;
+    border-bottom: 1px solid #171614;
+  }
+
+  .setting-row.col {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .setting-label {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .setting-title {
+    color: var(--bs-ink-warm);
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+
+  .setting-desc {
+    color: var(--bs-ink-3);
+    font-size: 11px;
+  }
+
+  .seg-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .seg-btn {
+    background: var(--bs-surface);
+    border: 1px solid var(--bs-border-hi);
+    border-radius: 2px;
+    color: var(--bs-ink-2);
+    font-family: var(--bs-mono);
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    padding: 4px 10px;
+    cursor: pointer;
+    transition: all 0.1s ease;
+  }
+
+  .seg-btn:hover {
+    border-color: var(--bs-ink-2);
+    color: var(--bs-ink);
+  }
+
+  .seg-btn.active {
+    background: var(--bs-red);
+    border-color: var(--bs-red);
+    color: #090909;
+    font-weight: 800;
+  }
+
+  .seg-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+
+  .dir-list {
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid #171614;
+  }
+
+  .dir-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 20px;
+    border-bottom: 1px solid #171614;
+    font-size: 12px;
+    color: var(--bs-ink-warm);
+  }
+
+  .dir-item:hover {
+    background: var(--bs-surface);
+  }
+
+  .dir-path {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .dir-rm {
+    background: transparent;
+    border: 1px solid var(--bs-border);
+    border-radius: 2px;
+    color: var(--bs-ink-3);
+    font-family: var(--bs-mono);
+    font-size: 11px;
+    padding: 1px 7px;
+    cursor: pointer;
+  }
+
+  .dir-rm:hover {
+    border-color: var(--bs-red);
+    color: var(--bs-kick);
+  }
+
+  .dir-add-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 20px;
+    border-bottom: 1px solid var(--bs-border);
+    background: var(--bs-surface);
+  }
+
+  .dir-input {
+    flex: 1;
+    background: var(--bs-ground);
+    border: 1px solid var(--bs-border-hi);
+    border-radius: 2px;
+    padding: 5px 10px;
+    color: var(--bs-ink);
+    font-family: var(--bs-mono);
+    font-size: 12px;
+    outline: none;
+    caret-color: var(--bs-red);
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  .dir-input:focus {
+    border-color: var(--bs-red);
+  }
+
+  .action-btn {
+    background: var(--bs-surface-hi);
+    border: 1px solid var(--bs-border-hi);
+    border-radius: 2px;
+    color: var(--bs-ink-warm);
+    font-family: var(--bs-mono);
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    padding: 5px 10px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .action-btn:hover {
+    border-color: var(--bs-red);
+    color: var(--bs-ink);
+  }
+
+  .action-btn.primary {
+    background: var(--bs-red);
+    border-color: var(--bs-red);
+    color: #090909;
+    font-weight: 800;
+  }
+
+  .action-btn.primary:hover {
+    background: var(--bs-kick);
+    border-color: var(--bs-kick);
+  }
+
+  /* Bottom technical status rail */
+  .rail {
+    height: 36px;
+    padding: 0 20px;
+    border-top: 1px solid var(--bs-border);
+    background: var(--bs-surface);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-shrink: 0;
+    font-size: 11px;
+  }
+
+  .rail-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .filter-btn {
+    background: transparent;
+    border: 1px solid var(--bs-border-hi);
+    border-radius: 2px;
+    padding: 2px 8px;
+    font-family: var(--bs-mono);
+    font-size: 10.5px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--bs-ink-2);
+    cursor: pointer;
+    transition: all 0.1s ease;
+  }
+
+  .filter-btn:hover {
+    color: var(--bs-ink);
+    border-color: var(--bs-ink-2);
+  }
+
+  .filter-btn.active {
+    background: var(--bs-red);
+    border-color: var(--bs-red);
+    color: #090909;
+    font-weight: 800;
+  }
+
+  .rail-right {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    color: var(--bs-ink-3);
+    font-size: 10.5px;
+    letter-spacing: 0.04em;
+  }
+
+  .rail-right em {
+    font-style: normal;
+    color: var(--bs-ink-2);
+  }
+
+  .status-msg {
+    color: var(--bs-kick);
+    font-weight: 600;
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="masthead" id="masthead">
+    <div class="wordmark-group">
+      <span class="wordmark">HYPER<span class="wordmark-emia">EMIA<svg class="blood-drips" viewBox="0 0 58 14" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="dripGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#dc1f3a"/>
+            <stop offset="70%" stop-color="#b5152c"/>
+            <stop offset="100%" stop-color="#7c0b1b"/>
+          </linearGradient>
+        </defs>
+        <!-- Drip 1 under E -->
+        <path fill="url(#dripGrad)" d="M4,0 C5,3 4.2,6.5 5.4,9.2 C6.2,11 8.2,11 8.8,9.0 C9.5,6.6 8.6,3 10.2,0 Z"/>
+        <ellipse cx="6.5" cy="8.4" rx="0.65" ry="1.1" fill="#f4475f" opacity="0.55"/>
+        <!-- Drip 2 under M (short) -->
+        <path fill="url(#dripGrad)" d="M21,0 C21.8,2.2 21.5,4.2 22.4,5.6 C23.1,6.7 24.5,6.6 25.0,5.4 C25.6,4.0 25.2,2.0 26.2,0 Z"/>
+        <!-- Drip 3 under I/A (longest) -->
+        <path fill="url(#dripGrad)" d="M39,0 C40.2,3.4 39.4,8.6 40.6,11.8 C41.4,13.7 43.8,13.7 44.5,11.6 C45.4,8.6 44.3,3.5 46,0 Z"/>
+        <ellipse cx="42.1" cy="10.8" rx="0.7" ry="1.25" fill="#f4475f" opacity="0.55"/>
+        <!-- Tiny hanging drop under A -->
+        <path fill="url(#dripGrad)" d="M52,0 C52.6,1.8 52.5,3.2 53.2,4.1 C53.7,4.8 54.7,4.7 55.0,3.9 C55.4,3.0 55.2,1.6 55.8,0 Z"/>
+      </svg></span></span>
+    </div>
+    <nav class="tabs">
+      <button class="tab active" id="tabShortcuts" type="button">shortcuts</button>
+      <button class="tab" id="tabSettings" type="button">settings</button>
+    </nav>
+  </header>
+
+  <!-- Shortcuts view -->
+  <section class="view" id="viewShortcuts">
+    <div class="prompt-bar">
+      <span class="prompt-sigil">&gt;</span>
+      <input class="prompt-input" id="search" type="text" placeholder="filter apps or shortcuts_" autocomplete="off" spellcheck="false">
+      <span class="prompt-stat" id="searchCount"><b>0</b> bound / 0 apps</span>
+    </div>
+    <main class="ledger" id="listWrap"></main>
+  </section>
+
+  <!-- Settings view -->
+  <section class="view hidden" id="viewSettings">
+    <div class="settings-body">
+      <div class="kicker hot">
+        <span class="kicker-title">01 // hyper key</span>
+        <span id="hyperSummary">active</span>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-label">
+          <span class="setting-title">Hyper Key</span>
+          <span class="setting-desc">Turn one physical key into a system-wide modifier chord</span>
+        </div>
+        <div class="seg-group">
+          <button class="seg-btn" id="setHyperOn" type="button">ON</button>
+          <button class="seg-btn" id="setHyperOff" type="button">OFF</button>
+        </div>
+      </div>
+
+      <div class="setting-row col">
+        <div class="setting-label">
+          <span class="setting-title">Trigger Key</span>
+          <span class="setting-desc">CapsLock uses IOKit HID remap (restored cleanly on quit)</span>
+        </div>
+        <div class="seg-group" id="hyperKeyGroup">
+          <button class="seg-btn" data-hkey="capslock" type="button">CapsLock</button>
+          <button class="seg-btn" data-hkey="right_command" type="button">Right ⌘</button>
+          <button class="seg-btn" data-hkey="right_option" type="button">Right ⌥</button>
+          <button class="seg-btn" data-hkey="right_control" type="button">Right ⌃</button>
+          <button class="seg-btn" data-hkey="left_control" type="button">Left ⌃</button>
+          <button class="seg-btn" data-hkey="right_shift" type="button">Right ⇧</button>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-label">
+          <span class="setting-title">Include Shift in Chord</span>
+          <span class="setting-desc">⌃⌥⇧⌘ vs ⌃⌥⌘ (allows using Shift separately with Hyper)</span>
+        </div>
+        <div class="seg-group">
+          <button class="seg-btn" id="setShiftOn" type="button">⌃⌥⇧⌘</button>
+          <button class="seg-btn" id="setShiftOff" type="button">⌃⌥⌘</button>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-label">
+          <span class="setting-title">Single Tap Action</span>
+          <span class="setting-desc">Action when CapsLock is tapped alone without another key</span>
+        </div>
+        <div class="seg-group" id="quickPressGroup">
+          <button class="seg-btn" data-qp="none" type="button">none</button>
+          <button class="seg-btn" data-qp="escape" type="button">escape</button>
+          <button class="seg-btn" data-qp="capslock" type="button">capslock</button>
+        </div>
+      </div>
+
+      <div class="kicker hot">
+        <span class="kicker-title">02 // application folders</span>
+        <span id="dirsCount">0 folders</span>
+      </div>
+
+      <div class="dir-list" id="dirList"></div>
+
+      <div class="dir-add-bar">
+        <input class="dir-input" id="dirInput" type="text" placeholder="/path/to/Applications" autocomplete="off" spellcheck="false">
+        <button class="action-btn" id="btnAddDir" type="button">+ add path</button>
+        <button class="action-btn primary" id="btnPickDir" type="button">choose folder…</button>
+        <button class="action-btn" id="btnResetDirs" type="button">reset</button>
+      </div>
+    </div>
+  </section>
+
+  <footer class="rail">
+    <div class="rail-left" id="railLeft">
+      <button class="filter-btn active" id="filterAll" type="button">all</button>
+      <button class="filter-btn" id="filterBound" type="button">assigned</button>
+    </div>
+    <div class="rail-right" id="footerRight">
+      <span><em>↑↓</em> nav</span>
+      <span><em>↵</em> bind</span>
+      <span><em>⌫</em> clear</span>
+      <span><em>⎋</em> close</span>
+    </div>
+  </footer>
+</div>
+
+<script>
+(function () {
+  const post = (msg) => {
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.blood) {
+      window.webkit.messageHandlers.blood.postMessage(msg);
+    }
+  };
+
+  let config = {
+    hyper: { enabled: true, key: "capslock", include_shift: true, quick_press: "none" },
+    shortcuts: [],
+    app_dirs: []
+  };
+  let apps = [];
+  let activeTab = "shortcuts"; // "shortcuts" | "settings"
+  let filterMode = "all"; // "all" | "bound"
+  let selectedId = null;
+  let recordingAppId = null;
+  let visibleItems = [];
+  let toastTimer = null;
+
+  const masthead = document.getElementById("masthead");
+  const tabShortcuts = document.getElementById("tabShortcuts");
+  const tabSettings = document.getElementById("tabSettings");
+  const viewShortcuts = document.getElementById("viewShortcuts");
+  const viewSettings = document.getElementById("viewSettings");
+  const railLeft = document.getElementById("railLeft");
+
+  const searchEl = document.getElementById("search");
+  const listWrap = document.getElementById("listWrap");
+  const searchCountEl = document.getElementById("searchCount");
+  const filterAllBtn = document.getElementById("filterAll");
+  const filterBoundBtn = document.getElementById("filterBound");
+  const footerRight = document.getElementById("footerRight");
+
+  const hyperSummary = document.getElementById("hyperSummary");
+  const setHyperOn = document.getElementById("setHyperOn");
+  const setHyperOff = document.getElementById("setHyperOff");
+  const setShiftOn = document.getElementById("setShiftOn");
+  const setShiftOff = document.getElementById("setShiftOff");
+  const hyperKeyGroup = document.getElementById("hyperKeyGroup");
+  const quickPressGroup = document.getElementById("quickPressGroup");
+  const dirList = document.getElementById("dirList");
+  const dirsCount = document.getElementById("dirsCount");
+  const dirInput = document.getElementById("dirInput");
+  const btnAddDir = document.getElementById("btnAddDir");
+  const btnPickDir = document.getElementById("btnPickDir");
+  const btnResetDirs = document.getElementById("btnResetDirs");
+
+  const defaultHintsHTML = footerRight.innerHTML;
+
+  /* Native window dragging via NSWindow.performWindowDragWithEvent: */
+  masthead.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    if (e.clientX < 76) return;
+    if (e.target.closest("button, a, input")) return;
+    post("dragWindow");
+  });
+
+  function showToast(text) {
+    if (toastTimer) clearTimeout(toastTimer);
+    footerRight.innerHTML = `<span class="status-msg">${escapeHtml(text)}</span>`;
+    toastTimer = setTimeout(() => {
+      footerRight.innerHTML = defaultHintsHTML;
+    }, 2400);
+  }
+
+  function escapeHtml(s) {
+    return String(s || "").replace(/[&<>"']/g, (c) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
+    }[c]));
+  }
+
+  function hyperKeyToCode(k) {
+    switch ((k || "capslock").toLowerCase()) {
+      case "right_command": return 1;
+      case "right_option": return 2;
+      case "right_control": return 3;
+      case "left_control": return 4;
+      case "right_shift": return 5;
+      default: return 0;
+    }
+  }
+
+  function qpToCode(q) {
+    switch ((q || "none").toLowerCase()) {
+      case "escape": return 1;
+      case "capslock": return 2;
+      default: return 0;
+    }
+  }
+
+  function pushHyper(patch) {
+    const h = {
+      enabled: true,
+      key: "capslock",
+      include_shift: true,
+      quick_press: "none",
+      ...(config.hyper || {}),
+      ...patch
+    };
+    post(`hyper\t${h.enabled ? 1 : 0}\t${hyperKeyToCode(h.key)}\t${h.include_shift ? 1 : 0}\t${qpToCode(h.quick_press)}`);
+  }
+
+  function pushDirs(dirs) {
+    const clean = dirs.map((d) => d.trim()).filter(Boolean);
+    post("setDirs\t" + clean.join("\n"));
+  }
+
+  function switchTab(tab) {
+    if (recordingAppId) stopRecording();
+    activeTab = tab;
+    tabShortcuts.classList.toggle("active", tab === "shortcuts");
+    tabSettings.classList.toggle("active", tab === "settings");
+    viewShortcuts.classList.toggle("hidden", tab !== "shortcuts");
+    viewSettings.classList.toggle("hidden", tab !== "settings");
+    railLeft.style.visibility = tab === "shortcuts" ? "visible" : "hidden";
+    if (tab === "shortcuts") {
+      searchEl.focus();
+    } else {
+      renderSettings();
+    }
+  }
+
+  tabShortcuts.addEventListener("click", () => switchTab("shortcuts"));
+  tabSettings.addEventListener("click", () => switchTab("settings"));
+
+  function shortcutForApp(app) {
+    const bid = (app.bundleId || "").toLowerCase();
+    const name = (app.name || "").toLowerCase();
+    const path = (app.path || "").toLowerCase();
+    for (const s of (config.shortcuts || [])) {
+      const target = (s.app || "").trim().toLowerCase();
+      if (target && (target === bid || target === name || target === path)) {
+        return s.shortcut;
+      }
+    }
+    return null;
+  }
+
+  function formatKeycapsHTML(shortcut) {
+    const parts = shortcut.split("+").map((p) => p.trim().toLowerCase()).filter(Boolean);
+    const mapMod = {
+      hyper: { text: "✦", cls: "hyper" },
+      ctrl: { text: "⌃", cls: "" },
+      control: { text: "⌃", cls: "" },
+      alt: { text: "⌥", cls: "" },
+      opt: { text: "⌥", cls: "" },
+      option: { text: "⌥", cls: "" },
+      shift: { text: "⇧", cls: "" },
+      cmd: { text: "⌘", cls: "" },
+      command: { text: "⌘", cls: "" },
+      return: { text: "↵", cls: "" },
+      enter: { text: "↵", cls: "" },
+      space: { text: "␣", cls: "" },
+      escape: { text: "⎋", cls: "" },
+      delete: { text: "⌫", cls: "" },
+      tab: { text: "⇥", cls: "" },
+      left: { text: "←", cls: "" },
+      right: { text: "→", cls: "" },
+      up: { text: "↑", cls: "" },
+      down: { text: "↓", cls: "" },
+    };
+    return parts.map((p) => {
+      const m = mapMod[p];
+      if (m) return `<span class="tok ${m.cls}">${m.text}</span>`;
+      return `<span class="tok">${escapeHtml(p)}</span>`;
+    }).join("");
+  }
+
+  function buildMergedApps() {
+    const byId = new Map();
+    for (const a of apps) {
+      byId.set(a.bundleId.toLowerCase(), { ...a, shortcut: shortcutForApp(a) });
+    }
+    for (const s of (config.shortcuts || [])) {
+      const target = (s.app || "").trim();
+      if (!target) continue;
+      let matched = false;
+      for (const item of byId.values()) {
+        if (item.shortcut === s.shortcut &&
+            (item.bundleId.toLowerCase() === target.toLowerCase() ||
+             item.name.toLowerCase() === target.toLowerCase() ||
+             item.path.toLowerCase() === target.toLowerCase())) {
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        byId.set("custom:" + target.toLowerCase(), {
+          name: target,
+          bundleId: target,
+          path: "",
+          icon: "",
+          shortcut: s.shortcut,
+        });
+      }
+    }
+    return Array.from(byId.values());
+  }
+
+  function renderSettings() {
+    const h = { enabled: true, key: "capslock", include_shift: true, quick_press: "none", ...(config.hyper || {}) };
+    hyperSummary.textContent = h.enabled ? `${h.key}` : "disabled";
+    setHyperOn.classList.toggle("active", !!h.enabled);
+    setHyperOff.classList.toggle("active", !h.enabled);
+    setShiftOn.classList.toggle("active", !!h.include_shift);
+    setShiftOff.classList.toggle("active", !h.include_shift);
+
+    for (const btn of hyperKeyGroup.querySelectorAll("[data-hkey]")) {
+      btn.classList.toggle("active", btn.getAttribute("data-hkey") === (h.key || "capslock"));
+      btn.disabled = !h.enabled;
+    }
+    const isCaps = (h.key || "capslock") === "capslock";
+    for (const btn of quickPressGroup.querySelectorAll("[data-qp]")) {
+      btn.classList.toggle("active", btn.getAttribute("data-qp") === (h.quick_press || "none"));
+      btn.disabled = !h.enabled || !isCaps;
+    }
+
+    const dirs = Array.isArray(config.app_dirs) ? config.app_dirs : [];
+    dirsCount.textContent = `${dirs.length} folder${dirs.length === 1 ? "" : "s"}`;
+    if (dirs.length === 0) {
+      dirList.innerHTML = `<div class="dir-item"><span class="bid">// using default macOS application folders</span></div>`;
+    } else {
+      dirList.innerHTML = dirs.map((d, i) => `
+        <div class="dir-item">
+          <span class="dir-path">${escapeHtml(d)}</span>
+          <button class="dir-rm" data-rm-dir="${i}" type="button">remove</button>
+        </div>
+      `).join("");
+    }
+  }
+
+  function render() {
+    renderSettings();
+    const q = searchEl.value.trim().toLowerCase();
+    const all = buildMergedApps();
+
+    const filtered = all.filter((a) => {
+      if (filterMode === "bound" && !a.shortcut) return false;
+      if (!q) return true;
+      return a.name.toLowerCase().includes(q) ||
+             a.bundleId.toLowerCase().includes(q) ||
+             (a.shortcut && a.shortcut.toLowerCase().includes(q));
+    });
+
+    const assigned = filtered.filter((a) => !!a.shortcut).sort((a, b) => a.name.localeCompare(b.name));
+    const others = filtered.filter((a) => !a.shortcut).sort((a, b) => a.name.localeCompare(b.name));
+    visibleItems = [...assigned, ...others];
+
+    const totalAssigned = all.filter((a) => !!a.shortcut).length;
+    searchCountEl.innerHTML = `<b>${totalAssigned}</b> bound / ${all.length} apps`;
+
+    if (visibleItems.length > 0 && !visibleItems.some((x) => x.bundleId === selectedId)) {
+      selectedId = visibleItems[0].bundleId;
+    }
+
+    if (visibleItems.length === 0) {
+      listWrap.innerHTML = `<div class="empty">// no matches for "${escapeHtml(searchEl.value)}"</div>`;
+      return;
+    }
+
+    let html = "";
+    const renderSection = (title, items, hot) => {
+      if (items.length === 0) return;
+      html += `<div class="kicker ${hot ? "hot" : ""}"><span class="kicker-title">${title}</span><span>${items.length}</span></div>`;
+      for (const app of items) {
+        const isSel = app.bundleId === selectedId;
+        const isRec = app.bundleId === recordingAppId;
+        const iconHtml = app.icon
+          ? `<img class="icon" src="${app.icon}" alt="">`
+          : `<div class="icon-fallback">${escapeHtml((app.name || "?")[0].toUpperCase())}</div>`;
+
+        let rightHtml = "";
+        if (isRec) {
+          rightHtml = `<span class="rec-stamp">PRESS KEYS_</span>`;
+        } else if (app.shortcut) {
+          rightHtml = `
+            <button class="rm-btn" data-clear="${escapeHtml(app.bundleId)}" title="Remove shortcut">×</button>
+            <div class="binding" data-record="${escapeHtml(app.bundleId)}" title="Click to reassign">
+              ${formatKeycapsHTML(app.shortcut)}
+            </div>
+          `;
+        } else {
+          rightHtml = `<button class="bind-btn" data-record="${escapeHtml(app.bundleId)}" type="button">+ bind</button>`;
+        }
+
+        html += `
+          <div class="row ${isSel ? "selected" : ""} ${isRec ? "recording" : ""}" data-id="${escapeHtml(app.bundleId)}">
+            ${iconHtml}
+            <div class="meta">
+              <span class="name">${escapeHtml(app.name)}</span>
+              <span class="bid">${escapeHtml(app.bundleId)}</span>
+            </div>
+            <div class="controls">${rightHtml}</div>
+          </div>
+        `;
+      }
+    };
+
+    renderSection("01 // assigned", assigned, true);
+    renderSection("02 // applications", others, false);
+    listWrap.innerHTML = html;
+
+    const selEl = listWrap.querySelector(".row.selected");
+    if (selEl) selEl.scrollIntoView({ block: "nearest" });
+  }
+
+  function startRecording(bundleId) {
+    recordingAppId = bundleId;
+    selectedId = bundleId;
+    post("startRecord");
+    render();
+    showToast("recording: press combo · esc cancel · ⌫ clear");
+  }
+
+  function stopRecording() {
+    if (!recordingAppId) return;
+    recordingAppId = null;
+    post("stopRecord");
+    render();
+  }
+
+  listWrap.addEventListener("click", (e) => {
+    const clearBtn = e.target.closest("[data-clear]");
+    if (clearBtn) {
+      e.stopPropagation();
+      const bid = clearBtn.getAttribute("data-clear");
+      stopRecording();
+      post("clear\t" + bid);
+      showToast("cleared");
+      return;
+    }
+    const recTarget = e.target.closest("[data-record]");
+    if (recTarget) {
+      e.stopPropagation();
+      const bid = recTarget.getAttribute("data-record");
+      if (recordingAppId === bid) stopRecording();
+      else startRecording(bid);
+      return;
+    }
+    const row = e.target.closest(".row");
+    if (row) {
+      const bid = row.getAttribute("data-id");
+      if (recordingAppId && recordingAppId !== bid) stopRecording();
+      selectedId = bid;
+      render();
+    }
+  });
+
+  listWrap.addEventListener("dblclick", (e) => {
+    const row = e.target.closest(".row");
+    if (row) startRecording(row.getAttribute("data-id"));
+  });
+
+  searchEl.addEventListener("input", () => {
+    if (recordingAppId) stopRecording();
+    render();
+  });
+
+  filterAllBtn.addEventListener("click", () => {
+    filterMode = "all";
+    filterAllBtn.classList.add("active");
+    filterBoundBtn.classList.remove("active");
+    render();
+  });
+
+  filterBoundBtn.addEventListener("click", () => {
+    filterMode = "bound";
+    filterBoundBtn.classList.add("active");
+    filterAllBtn.classList.remove("active");
+    render();
+  });
+
+  /* Settings handlers */
+  setHyperOn.addEventListener("click", () => { pushHyper({ enabled: true }); showToast("hyper: on"); });
+  setHyperOff.addEventListener("click", () => { pushHyper({ enabled: false }); showToast("hyper: off"); });
+  setShiftOn.addEventListener("click", () => { pushHyper({ include_shift: true }); showToast("chord: ⌃⌥⇧⌘"); });
+  setShiftOff.addEventListener("click", () => { pushHyper({ include_shift: false }); showToast("chord: ⌃⌥⌘"); });
+
+  hyperKeyGroup.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-hkey]");
+    if (!btn || btn.disabled) return;
+    const key = btn.getAttribute("data-hkey");
+    pushHyper({ key });
+    showToast(`hyper key -> ${key}`);
+  });
+
+  quickPressGroup.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-qp]");
+    if (!btn || btn.disabled) return;
+    const qp = btn.getAttribute("data-qp");
+    pushHyper({ quick_press: qp });
+    showToast(`tap -> ${qp}`);
+  });
+
+  dirList.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-rm-dir]");
+    if (!btn) return;
+    const idx = parseInt(btn.getAttribute("data-rm-dir"), 10);
+    const dirs = (config.app_dirs || []).filter((_, i) => i !== idx);
+    pushDirs(dirs);
+    showToast("folder removed, rescanning…");
+  });
+
+  btnAddDir.addEventListener("click", () => {
+    const val = dirInput.value.trim();
+    if (!val) return;
+    const dirs = [...(config.app_dirs || [])];
+    if (!dirs.includes(val)) dirs.push(val);
+    dirInput.value = "";
+    pushDirs(dirs);
+    showToast("folder added, rescanning…");
+  });
+
+  dirInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      btnAddDir.click();
+    }
+  });
+
+  btnPickDir.addEventListener("click", () => {
+    post("pickFolder");
+  });
+
+  btnResetDirs.addEventListener("click", () => {
+    pushDirs([]);
+    showToast("reset to default folders");
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (recordingAppId) {
+      e.preventDefault();
+      return;
+    }
+    if (e.key === "Escape") {
+      if (activeTab === "settings") {
+        switchTab("shortcuts");
+      } else if (searchEl.value) {
+        searchEl.value = "";
+        render();
+      } else {
+        post("close");
+      }
+      e.preventDefault();
+      return;
+    }
+    if (activeTab !== "shortcuts") return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (visibleItems.length === 0) return;
+      const idx = visibleItems.findIndex((x) => x.bundleId === selectedId);
+      const nextIdx = e.key === "ArrowDown"
+        ? (idx + 1) % visibleItems.length
+        : (idx - 1 + visibleItems.length) % visibleItems.length;
+      selectedId = visibleItems[nextIdx].bundleId;
+      render();
+      e.preventDefault();
+      return;
+    }
+    if (e.key === "Enter" && selectedId) {
+      startRecording(selectedId);
+      e.preventDefault();
+      return;
+    }
+    if ((e.key === "Backspace" || e.key === "Delete") && document.activeElement !== searchEl && selectedId) {
+      post("clear\t" + selectedId);
+      showToast("cleared");
+      e.preventDefault();
+    }
+  });
+
+  window.__blInit = (cfg, appList) => {
+    config = cfg || config;
+    apps = Array.isArray(appList) ? appList : [];
+    render();
+    if (activeTab === "shortcuts") searchEl.focus();
+  };
+
+  window.__blConfig = (cfg) => {
+    config = cfg || config;
+    render();
+  };
+
+  window.__blPickedFolder = (path) => {
+    if (!path) return;
+    const dirs = [...(config.app_dirs || [])];
+    if (!dirs.includes(path)) dirs.push(path);
+    pushDirs(dirs);
+    showToast("folder added, rescanning…");
+  };
+
+  window.__blFocusSearch = () => {
+    if (activeTab === "shortcuts") {
+      searchEl.focus();
+      searchEl.select();
+    }
+  };
+
+  window.__blRecorded = (keyCode, mods) => {
+    const target = recordingAppId;
+    recordingAppId = null;
+    if (!target) { render(); return; }
+    post(`set\t${target}\t${keyCode}\t${mods}`);
+    const appObj = apps.find((a) => a.bundleId === target);
+    showToast(`bound -> ${appObj ? appObj.name : target}`);
+  };
+
+  window.__blRecordCancelled = () => {
+    recordingAppId = null;
+    render();
+    showToast("cancelled");
+  };
+
+  window.__blRecordCleared = () => {
+    const target = recordingAppId;
+    recordingAppId = null;
+    if (target) {
+      post("clear\t" + target);
+      showToast("cleared");
+    } else {
+      render();
+    }
+  };
+
+  post("ready");
+})();
+</script>
+</body>
+</html>

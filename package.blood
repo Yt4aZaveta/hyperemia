@@ -1,0 +1,11 @@
+Package {
+    name: "hyperemia"
+    entry: "hyperemia.main"
+    ffi: Ffi {
+        symbols: ["bl_*"]
+        macos: Link {
+            c_sources: ["native/macos_bridge.c", "native/ui_window.c"]
+            frameworks: ["ApplicationServices", "CoreFoundation", "CoreGraphics", "IOKit", "Cocoa", "WebKit"]
+        }
+    }
+}

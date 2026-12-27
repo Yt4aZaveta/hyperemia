@@ -1,0 +1,512 @@
+namespace hyperemia
+
+extern service Native {
+    fn is_accessibility_trusted(prompt: u8) -> u8 = "bl_is_accessibility_trusted"
+    fn enable_capslock_remap() -> i32 = "bl_enable_capslock_remap"
+    fn restore_capslock_remap() -> i32 = "bl_restore_capslock_remap"
+    fn clear_apps() = "bl_clear_apps"
+    fn register_app(idx: i32, app: [u8]) = "bl_register_app"
+    fn launch_or_focus(app: [u8]) -> i32 = "bl_launch_or_focus"
+    fn run_event_loop(
+        cb: fn(EventInput, mut EventDecision, mut EngineState),
+        mut ctx: EngineState,
+        head_insert: u8
+    ) -> i32 = "bl_run_event_loop"
+}
+
+fn sync_engine_from_config(cfg: Config, mut state: EngineState) -> u64 needs { Native, std.sys.Stdio } {
+    state.hyper_enabled = if cfg.hyper.enabled { 1 } else { 0 }
+    state.hyper_key_kind = hyper_key_to_code(cfg.hyper.key)
+    state.hyper_include_shift = if cfg.hyper.include_shift { 1 } else { 0 }
+    state.hyper_quick_press = quick_press_to_code(cfg.hyper.quick_press)
+
+    Native.clear_apps()
+    let count: u64 = 0
+    for entry in cfg.shortcuts {
+        if count >= MAX_BINDINGS {
+            std.sys.Stdio.eprintln("warning: max 128 shortcuts reached, ignoring extras")
+            break
+        }
+        match try parse_shortcut(entry.shortcut) {
+            .Ok(p) => {
+                let idx = count.to_i32()
+                let app_bytes = std.bytes.of_str(entry.app)
+                Native.register_app(idx, app_bytes)
+                state.bindings[count] = CompiledBinding {
+                    key_code: p.key_code
+                    mods: expand_mods(p.mods, cfg.hyper.include_shift)
+                    app_index: idx
+                }
+                count += 1
+            }
+            .Err(e) => {
+                std.sys.Stdio.eprintln("warning: skipping invalid shortcut '${entry.shortcut}': ${parse_error_message(e)}")
+            }
+        }
+    }
+    state.binding_count = count.to_u32()
+    count
+}
+
+@export("bl_blood_get_config_json")
+pub fn blood_get_config_json(mut out_buf: [u8]) -> i32 {
+    provide { std.sys.Host } {
+        let path = config_path()
+        let cfg = load_config(path) catch { _ => Config {} }
+        if cfg.app_dirs.is_empty() {
+            cfg.app_dirs = default_app_dirs()
+        }
+        let encoded = std.json.encode<Config>(cfg)
+        let bytes = std.bytes.of_str(encoded)
+        if bytes.len() > out_buf.len() {
+            return -1
+        }
+        for i in 0..bytes.len() {
+            out_buf[i] = bytes[i]
+        }
+        bytes.len().to_i32()
+    }
+}
+
+@export("bl_blood_set_shortcut")
+pub fn blood_set_shortcut(app_bytes: [u8], key_code: u16, mods: u16, mut state: EngineState) -> i32 {
+    provide { std.sys.Host, Native } {
+        let app = std.text.from_utf8_slice(app_bytes) catch {
+            std.Malformed { .. } => return -1
+        }
+        let path = config_path()
+        let cfg = load_config(path) catch { _ => Config {} }
+
+        let new_canonical = ""
+        if mods != 0 {
+            let key_name = canonical_key_name(key_code)
+            if key_name == "?" {
+                return -2
+            }
+            new_canonical = format_shortcut(ParsedShortcut { key_code, key_name, mods })
+        }
+
+        let next: Vec<ShortcutEntry> = []
+        for entry in cfg.shortcuts {
+            let same_app = ascii_lower(entry.app.trim()) == ascii_lower(app.trim())
+            let same_key = if !new_canonical.is_empty() {
+                match try parse_shortcut(entry.shortcut) {
+                    .Ok(p) => format_shortcut(p) == new_canonical
+                    .Err(_) => ascii_lower(entry.shortcut.trim()) == new_canonical
+                }
+            } else {
+                false
+            }
+            if !same_app && !same_key {
+                next.push(ShortcutEntry { shortcut: entry.shortcut.clone(), app: entry.app.clone() })
+            }
+        }
+        if !new_canonical.is_empty() {
+            next.push(ShortcutEntry { shortcut: new_canonical.clone(), app: app.clone() })
+        }
+        cfg.shortcuts = move next
+
+        save_config(path, cfg) catch { _ => return -3 }
+        let _ = sync_engine_from_config(cfg, mut state)
+        0
+    }
+}
+
+@export("bl_blood_set_hyper")
+pub fn blood_set_hyper(enabled: u8, key_kind: u8, include_shift: u8, quick_press: u8, mut state: EngineState) -> i32 {
+    provide { std.sys.Host, Native } {
+        let path = config_path()
+        let cfg = load_config(path) catch { _ => Config {} }
+        let was_capslock_remap = cfg.hyper.enabled && hyper_key_to_code(cfg.hyper.key) == 0
+        cfg.hyper.enabled = enabled != 0
+        cfg.hyper.key = hyper_code_to_name(key_kind)
+        cfg.hyper.include_shift = include_shift != 0
+        cfg.hyper.quick_press = match quick_press {
+            1 => "escape"
+            2 => "capslock"
+            _ => "none"
+        }
+        save_config(path, cfg) catch { _ => return -1 }
+        let _ = sync_engine_from_config(cfg, mut state)
+        state.hyper_active = 0
+        state.hyper_used = 0
+        let need_capslock_remap = cfg.hyper.enabled && key_kind == 0
+        if need_capslock_remap && !was_capslock_remap {
+            let _ = Native.enable_capslock_remap()
+        } else if !need_capslock_remap && was_capslock_remap {
+            let _ = Native.restore_capslock_remap()
+        }
+        0
+    }
+}
+
+@export("bl_blood_get_app_dirs_nl")
+pub fn blood_get_app_dirs_nl(mut out_buf: [u8]) -> i32 {
+    provide { std.sys.Host } {
+        let path = config_path()
+        let cfg = load_config(path) catch { _ => Config {} }
+        let dirs = if cfg.app_dirs.is_empty() { default_app_dirs() } else { cfg.app_dirs }
+        let joined = std.text.join(dirs, "\n")
+        let bytes = std.bytes.of_str(joined)
+        if bytes.len() > out_buf.len() {
+            return -1
+        }
+        for i in 0..bytes.len() {
+            out_buf[i] = bytes[i]
+        }
+        bytes.len().to_i32()
+    }
+}
+
+@export("bl_blood_set_app_dirs")
+pub fn blood_set_app_dirs(dirs_nl_bytes: [u8]) -> i32 {
+    provide { std.sys.Host } {
+        let raw = std.text.from_utf8_slice(dirs_nl_bytes) catch {
+            std.Malformed { .. } => return -1
+        }
+        let path = config_path()
+        let cfg = load_config(path) catch { _ => Config {} }
+        let next: Vec<str> = []
+        for line in raw.lines() {
+            let d = line.trim()
+            if !d.is_empty() {
+                next.push(d)
+            }
+        }
+        cfg.app_dirs = move next
+        save_config(path, cfg) catch { _ => return -2 }
+        0
+    }
+}
+
+fn print_out(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(s) catch { std.sys.IoError { .. } => () }
+}
+
+fn print_usage() needs { std.sys.Stdio } {
+    print_out("""
+hyperemia — layout-independent macOS app launcher & Hyper key (written in Blood)
+
+Usage:
+  hyperemia run
+      Start the global hotkey daemon (Ctrl+C restores CapsLock cleanly).
+
+  hyperemia add <shortcut> <app>
+      Bind a shortcut to launch or focus an app (name, .app path, or bundle ID).
+      Examples:
+        hyperemia add hyper+t Terminal
+        hyperemia add hyper+b "Google Chrome"
+        hyperemia add cmd+alt+s com.apple.Safari
+
+  hyperemia remove <shortcut>
+      Remove a shortcut binding.
+
+  hyperemia list
+      Show Hyper key settings and all configured shortcuts.
+
+  hyperemia hyper [on|off] [--shift=on|off] [--quick-press=none|escape|capslock]
+      Configure CapsLock Hyper key behavior.
+
+  hyperemia focus <app>
+      Immediately launch or focus an app (handy for testing).
+
+  hyperemia check
+      Check macOS Accessibility permissions.
+
+  hyperemia keys
+      List supported physical key names (layout-independent).
+
+Config file: ~/.config/hyperemia/config.json (override with HYPEREMIA_CONFIG)
+""")
+}
+
+fn print_keys() needs { std.sys.Stdio } {
+    print_out("""
+Supported modifiers:
+  hyper (CapsLock -> Ctrl+Alt+Cmd[+Shift]), cmd/command, alt/opt/option, ctrl/control, shift
+
+Supported physical keys (matched by hardware keyCode, works on EN/RU/any layout):
+  Letters:  a b c d e f g h i j k l m n o p q r s t u v w x y z
+  Digits:   0 1 2 3 4 5 6 7 8 9
+  Function: f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12
+  Arrows:   left right up down
+  Special:  space return/enter tab escape/esc delete/backspace
+  Symbols:  - = [ ] ; ' , . / \\ ` (or minus equal lbracket rbracket semicolon quote comma period slash backslash grave)
+""")
+}
+
+fn cmd_list(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let cfg = load_config(path) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("error: failed to read config at $path")
+            return 1
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("error: config is not valid UTF-8: $path")
+            return 1
+        }
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("error: invalid JSON in $path")
+            return 1
+        }
+    }
+    let hyper_state = if cfg.hyper.enabled { "on" } else { "off" }
+    let shift_state = if cfg.hyper.include_shift { "on" } else { "off" }
+    print_out("Config: $path\n")
+    print_out("Hyper key (CapsLock): $hyper_state (include_shift: $shift_state, quick_press: ${cfg.hyper.quick_press})\n")
+    if cfg.shortcuts.is_empty() {
+        print_out("Shortcuts: (none)\n")
+        print_out("Tip: run `hyperemia add hyper+t Terminal`\n")
+        return 0
+    }
+    print_out("Shortcuts (${cfg.shortcuts.len()}):\n")
+    for entry in cfg.shortcuts {
+        print_out("  ${entry.shortcut}  ->  ${entry.app}\n")
+    }
+    0
+}
+
+fn cmd_add(path: str, raw_shortcut: str, app: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let parsed = parse_shortcut(raw_shortcut) catch {
+        e => {
+            std.sys.Stdio.eprintln("error: ${parse_error_message(e)}")
+            return 1
+        }
+    }
+    let canonical = format_shortcut(parsed)
+    let cfg = load_config(path) catch {
+        _ => Config {}
+    }
+
+    let next: Vec<ShortcutEntry> = []
+    let updated = false
+    for entry in cfg.shortcuts {
+        let same = match try parse_shortcut(entry.shortcut) {
+            .Ok(p) => format_shortcut(p) == canonical
+            .Err(_) => entry.shortcut == canonical
+        }
+        if same {
+            next.push(ShortcutEntry { shortcut: canonical.clone(), app: app.clone() })
+            updated = true
+        } else {
+            next.push(ShortcutEntry { shortcut: entry.shortcut.clone(), app: entry.app.clone() })
+        }
+    }
+    if !updated {
+        next.push(ShortcutEntry { shortcut: canonical.clone(), app: app.clone() })
+    }
+    cfg.shortcuts = move next
+
+    save_config(path, cfg) catch {
+        _ => {
+            std.sys.Stdio.eprintln("error: failed to save config to $path")
+            return 1
+        }
+    }
+    if updated {
+        print_out("Updated: $canonical -> $app\n")
+    } else {
+        print_out("Added: $canonical -> $app\n")
+    }
+    0
+}
+
+fn cmd_remove(path: str, raw_shortcut: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let canonical = match try parse_shortcut(raw_shortcut) {
+        .Ok(p) => format_shortcut(p)
+        .Err(_) => ascii_lower(raw_shortcut.trim())
+    }
+    let cfg = load_config(path) catch {
+        _ => {
+            std.sys.Stdio.eprintln("error: failed to read config at $path")
+            return 1
+        }
+    }
+    let next: Vec<ShortcutEntry> = []
+    let removed = false
+    for entry in cfg.shortcuts {
+        let same = match try parse_shortcut(entry.shortcut) {
+            .Ok(p) => format_shortcut(p) == canonical
+            .Err(_) => ascii_lower(entry.shortcut.trim()) == canonical
+        }
+        if same {
+            removed = true
+        } else {
+            next.push(ShortcutEntry { shortcut: entry.shortcut.clone(), app: entry.app.clone() })
+        }
+    }
+    if !removed {
+        std.sys.Stdio.eprintln("not found: $canonical")
+        return 1
+    }
+    cfg.shortcuts = move next
+    save_config(path, cfg) catch {
+        _ => {
+            std.sys.Stdio.eprintln("error: failed to save config to $path")
+            return 1
+        }
+    }
+    print_out("Removed: $canonical\n")
+    0
+}
+
+fn cmd_hyper(path: str, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let cfg = load_config(path) catch {
+        _ => Config {}
+    }
+    for i in 1..args.len() {
+        let a = ascii_lower(args[i].trim())
+        if a == "on" || a == "enable" {
+            cfg.hyper.enabled = true
+        } else if a == "off" || a == "disable" {
+            cfg.hyper.enabled = false
+        } else if a == "--shift=on" {
+            cfg.hyper.include_shift = true
+        } else if a == "--shift=off" {
+            cfg.hyper.include_shift = false
+        } else if a == "--quick-press=none" {
+            cfg.hyper.quick_press = "none"
+        } else if a == "--quick-press=escape" || a == "--quick-press=esc" {
+            cfg.hyper.quick_press = "escape"
+        } else if a == "--quick-press=capslock" || a == "--quick-press=caps" {
+            cfg.hyper.quick_press = "capslock"
+        } else {
+            std.sys.Stdio.eprintln("error: unknown hyper option: ${args[i]}")
+            return 1
+        }
+    }
+    save_config(path, cfg) catch {
+        _ => {
+            std.sys.Stdio.eprintln("error: failed to save config to $path")
+            return 1
+        }
+    }
+    let st = if cfg.hyper.enabled { "on" } else { "off" }
+    let sh = if cfg.hyper.include_shift { "on" } else { "off" }
+    print_out("Hyper key (CapsLock): $st (include_shift: $sh, quick_press: ${cfg.hyper.quick_press})\n")
+    0
+}
+
+fn cmd_check() -> u8 needs { Native, std.sys.Stdio } {
+    let trusted = Native.is_accessibility_trusted(1)
+    if trusted != 0 {
+        print_out("Accessibility permission: GRANTED\n")
+        0
+    } else {
+        print_out("Accessibility permission: NOT GRANTED\n")
+        print_out("Grant access in: System Settings -> Privacy & Security -> System & App Protection Override\n")
+        print_out("  (named 'Device Control and Data Access' on macOS 27.0-27.2, 'Accessibility' on macOS 26)\n")
+        print_out("Allow your terminal app (or Hyperemia.app) for all apps, then restart.\n")
+        print_out("Quick open: open \"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility\"\n")
+        1
+    }
+}
+
+fn cmd_run(path: str) -> u8 needs { Native, std.sys.Fs, std.sys.Stdio } {
+    let cfg = load_config(path) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("error: failed to read config at $path")
+            return 1
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("error: config is not valid UTF-8: $path")
+            return 1
+        }
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("error: invalid JSON in $path")
+            return 1
+        }
+    }
+
+    if Native.is_accessibility_trusted(1) == 0 {
+        std.sys.Stdio.eprintln("error: macOS Accessibility permission is required.")
+        std.sys.Stdio.eprintln("Open System Settings -> Privacy & Security -> System & App Protection Override (macOS 27.3+)")
+        std.sys.Stdio.eprintln("or run: open \"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility\"")
+        return 1
+    }
+
+    let qp = quick_press_to_code(cfg.hyper.quick_press)
+    let hk = hyper_key_to_code(cfg.hyper.key)
+    let state = new_engine_state(cfg.hyper.enabled, hk, cfg.hyper.include_shift, qp)
+    let count = sync_engine_from_config(cfg, mut state)
+
+    let remapped = false
+    if cfg.hyper.enabled && hk == 0 {
+        let rc = Native.enable_capslock_remap()
+        if rc >= 0 {
+            remapped = true
+            print_out("CapsLock -> Hyper key enabled on $rc keyboard(s) (quick_press: ${cfg.hyper.quick_press})\n")
+        } else {
+            std.sys.Stdio.eprintln("warning: failed to remap CapsLock via IOKit HID (code $rc); shortcuts still active")
+        }
+    }
+
+    defer {
+        if remapped {
+            let _ = Native.restore_capslock_remap()
+        }
+    }
+
+    print_out("hyperemia running with $count shortcut(s). Press Ctrl+C to stop.\n")
+    let head_insert: u8 = if cfg.hyper.enabled { 1 } else { 0 }
+    let loop_rc = Native.run_event_loop(handle_event, mut state, head_insert)
+    if loop_rc != 0 {
+        std.sys.Stdio.eprintln("error: failed to create CGEventTap (code $loop_rc). Check Accessibility permissions.")
+        return 1
+    }
+    print_out("\nStopped cleanly. CapsLock mapping restored.\n")
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Native } {
+        let args = std.os.args()
+        let path = config_path()
+        if args.is_empty() || args[0].starts_with("-psn_") {
+            return cmd_run(path)
+        }
+        let cmd = ascii_lower(args[0])
+        match cmd {
+            "help" | "-h" | "--help" => {
+                print_usage()
+                0
+            }
+            "keys" => {
+                print_keys()
+                0
+            }
+            "check" => cmd_check()
+            "list" | "ls" => cmd_list(path)
+            "add" => {
+                if args.len() < 3 {
+                    std.sys.Stdio.eprintln("usage: hyperemia add <shortcut> <app>")
+                    return 1
+                }
+                cmd_add(path, args[1], args[2])
+            }
+            "remove" | "rm" => {
+                if args.len() < 2 {
+                    std.sys.Stdio.eprintln("usage: hyperemia remove <shortcut>")
+                    return 1
+                }
+                cmd_remove(path, args[1])
+            }
+            "hyper" => cmd_hyper(path, args)
+            "focus" => {
+                if args.len() < 2 {
+                    std.sys.Stdio.eprintln("usage: hyperemia focus <app>")
+                    return 1
+                }
+                let app_bytes = std.bytes.of_str(args[1])
+                let _ = Native.launch_or_focus(app_bytes)
+                0
+            }
+            "run" => cmd_run(path)
+            _ => {
+                std.sys.Stdio.eprintln("error: unknown command '${args[0]}'")
+                print_usage()
+                1
+            }
+        }
+    }
+}

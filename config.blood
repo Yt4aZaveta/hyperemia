@@ -1,0 +1,99 @@
+namespace hyperemia
+
+@derive(std.Json)
+pub struct HyperConfig {
+    pub enabled: bool = true
+    pub key: str = "capslock"
+    pub include_shift: bool = true
+    pub quick_press: str = "none"
+}
+
+@derive(std.Json)
+pub struct ShortcutEntry {
+    pub shortcut: str
+    pub app: str
+}
+
+@derive(std.Json)
+pub struct Config {
+    pub hyper: HyperConfig = HyperConfig {}
+    pub shortcuts: Vec<ShortcutEntry> = []
+    pub app_dirs: Vec<str> = []
+}
+
+pub fn default_app_dirs() -> Vec<str> needs { std.sys.Env } {
+    let dirs: Vec<str> = [
+        "/Applications",
+        "/System/Applications",
+        "/System/Applications/Utilities"
+    ]
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.is_empty() {
+            dirs.push(std.path.join(home, "Applications"))
+        }
+    }
+    dirs
+}
+
+pub fn config_path() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("HYPEREMIA_CONFIG") is .Some(p) {
+        if !p.is_empty() {
+            return p
+        }
+    }
+    let home = std.sys.Env.var("HOME") ?? "."
+    std.path.join(std.path.join(std.path.join(home, ".config"), "hyperemia"), "config.json")
+}
+
+pub fn quick_press_to_code(name: str) -> u8 {
+    match ascii_lower(name.trim()) {
+        "escape" | "esc" => 1
+        "capslock" | "caps" => 2
+        _ => 0
+    }
+}
+
+pub fn hyper_key_to_code(name: str) -> u8 {
+    match ascii_lower(name.trim()) {
+        "right_command" | "rcmd" => 1
+        "right_option" | "ropt" | "right_alt" => 2
+        "right_control" | "rctrl" => 3
+        "left_control" | "lctrl" => 4
+        "right_shift" | "rshift" => 5
+        _ => 0
+    }
+}
+
+pub fn hyper_code_to_name(code: u8) -> str {
+    match code {
+        1 => "right_command"
+        2 => "right_option"
+        3 => "right_control"
+        4 => "left_control"
+        5 => "right_shift"
+        _ => "capslock"
+    }
+}
+
+pub fn load_config(path: str) -> Config needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if !std.sys.Fs.exists(path)? {
+        return Config {}
+    }
+    let raw = std.sys.Fs.read_text(path)?
+    if raw.trim().is_empty() {
+        return Config {}
+    }
+    std.json.decode<Config>(raw)?
+}
+
+pub fn save_config(path: str, cfg: Config) needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    let parent = std.path.parent(path) catch { NotFound { .. } => "" }
+    if !parent.is_empty() {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+    let compact = std.json.encode<Config>(cfg)
+    let pretty = std.json.format_pretty(compact)?
+    let out = pretty.clone()
+    out.push("\n")
+    std.sys.write_text(path, out)?
+}

@@ -1,0 +1,6 @@
+.DS_Store
+hyperemia
+Hyperemia.app/
+dist/
+*.dmg
+*.plist

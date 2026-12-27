@@ -1,0 +1,267 @@
+namespace hyperemia
+
+pub const MOD_CTRL: u16 = 1
+pub const MOD_ALT: u16 = 2
+pub const MOD_SHIFT: u16 = 4
+pub const MOD_CMD: u16 = 8
+pub const MOD_HYPER: u16 = 16
+
+pub struct ParsedShortcut {
+    pub key_code: u16
+    pub key_name: str
+    pub mods: u16
+}
+
+pub enum ParseError {
+    Empty
+    MissingKey
+    MissingModifier
+    UnknownToken(str)
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 65 && b <= 90 {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+/// Maps physical ANSI macOS CGKeyCode (layout-independent).
+pub fn key_name_to_code(name: str) -> Option<u16> {
+    match name {
+        "a" => .Some(0)
+        "s" => .Some(1)
+        "d" => .Some(2)
+        "f" => .Some(3)
+        "h" => .Some(4)
+        "g" => .Some(5)
+        "z" => .Some(6)
+        "x" => .Some(7)
+        "c" => .Some(8)
+        "v" => .Some(9)
+        "b" => .Some(11)
+        "q" => .Some(12)
+        "w" => .Some(13)
+        "e" => .Some(14)
+        "r" => .Some(15)
+        "y" => .Some(16)
+        "t" => .Some(17)
+        "1" => .Some(18)
+        "2" => .Some(19)
+        "3" => .Some(20)
+        "4" => .Some(21)
+        "6" => .Some(22)
+        "5" => .Some(23)
+        "=" | "equal" => .Some(24)
+        "9" => .Some(25)
+        "7" => .Some(26)
+        "-" | "minus" => .Some(27)
+        "8" => .Some(28)
+        "0" => .Some(29)
+        "]" | "rbracket" => .Some(30)
+        "o" => .Some(31)
+        "u" => .Some(32)
+        "[" | "lbracket" => .Some(33)
+        "i" => .Some(34)
+        "p" => .Some(35)
+        "return" | "enter" => .Some(36)
+        "l" => .Some(37)
+        "j" => .Some(38)
+        "'" | "quote" => .Some(39)
+        "k" => .Some(40)
+        ";" | "semicolon" => .Some(41)
+        "\\" | "backslash" => .Some(42)
+        "," | "comma" => .Some(43)
+        "/" | "slash" => .Some(44)
+        "n" => .Some(45)
+        "m" => .Some(46)
+        "." | "period" => .Some(47)
+        "tab" => .Some(48)
+        "space" => .Some(49)
+        "`" | "grave" => .Some(50)
+        "delete" | "backspace" => .Some(51)
+        "escape" | "esc" => .Some(53)
+        "f5" => .Some(96)
+        "f6" => .Some(97)
+        "f7" => .Some(98)
+        "f3" => .Some(99)
+        "f8" => .Some(100)
+        "f9" => .Some(101)
+        "f11" => .Some(103)
+        "f10" => .Some(109)
+        "f12" => .Some(111)
+        "f4" => .Some(118)
+        "f2" => .Some(120)
+        "f1" => .Some(122)
+        "left" => .Some(123)
+        "right" => .Some(124)
+        "down" => .Some(125)
+        "up" => .Some(126)
+        _ => .None
+    }
+}
+
+pub fn canonical_key_name(code: u16) -> str {
+    match code {
+        0 => "a"
+        1 => "s"
+        2 => "d"
+        3 => "f"
+        4 => "h"
+        5 => "g"
+        6 => "z"
+        7 => "x"
+        8 => "c"
+        9 => "v"
+        11 => "b"
+        12 => "q"
+        13 => "w"
+        14 => "e"
+        15 => "r"
+        16 => "y"
+        17 => "t"
+        18 => "1"
+        19 => "2"
+        20 => "3"
+        21 => "4"
+        22 => "6"
+        23 => "5"
+        24 => "="
+        25 => "9"
+        26 => "7"
+        27 => "-"
+        28 => "8"
+        29 => "0"
+        30 => "]"
+        31 => "o"
+        32 => "u"
+        33 => "["
+        34 => "i"
+        35 => "p"
+        36 => "return"
+        37 => "l"
+        38 => "j"
+        39 => "'"
+        40 => "k"
+        41 => ";"
+        42 => "\\"
+        43 => ","
+        44 => "/"
+        45 => "n"
+        46 => "m"
+        47 => "."
+        48 => "tab"
+        49 => "space"
+        50 => "`"
+        51 => "delete"
+        53 => "escape"
+        96 => "f5"
+        97 => "f6"
+        98 => "f7"
+        99 => "f3"
+        100 => "f8"
+        101 => "f9"
+        103 => "f11"
+        109 => "f10"
+        111 => "f12"
+        118 => "f4"
+        120 => "f2"
+        122 => "f1"
+        123 => "left"
+        124 => "right"
+        125 => "down"
+        126 => "up"
+        _ => "?"
+    }
+}
+
+pub fn parse_shortcut(raw: str) -> ParsedShortcut fails { ParseError } {
+    let cleaned = ascii_lower(raw.trim())
+    if cleaned.is_empty() {
+        fail .Empty
+    }
+    let parts = cleaned.split("+")
+    let mods: u16 = 0
+    let key_code: Option<u16> = .None
+
+    for p in parts {
+        let tok = p.trim()
+        if tok.is_empty() {
+            continue
+        }
+        match tok {
+            "ctrl" | "control" => mods = mods | MOD_CTRL
+            "alt" | "opt" | "option" => mods = mods | MOD_ALT
+            "shift" => mods = mods | MOD_SHIFT
+            "cmd" | "command" | "super" | "meta" => mods = mods | MOD_CMD
+            "hyper" => mods = mods | MOD_HYPER
+            _ => {
+                if key_name_to_code(tok) is .Some(code) {
+                    key_code = .Some(code)
+                } else {
+                    fail .UnknownToken(tok)
+                }
+            }
+        }
+    }
+
+    let .Some(code) = key_code else {
+        fail .MissingKey
+    }
+    if mods == 0 {
+        fail .MissingModifier
+    }
+    ParsedShortcut {
+        key_code: code
+        key_name: canonical_key_name(code)
+        mods
+    }
+}
+
+pub fn format_shortcut(parsed: ParsedShortcut) -> str {
+    let parts: Vec<str> = []
+    if (parsed.mods & MOD_HYPER) != 0 {
+        parts.push("hyper")
+    }
+    if (parsed.mods & MOD_CTRL) != 0 {
+        parts.push("ctrl")
+    }
+    if (parsed.mods & MOD_ALT) != 0 {
+        parts.push("alt")
+    }
+    if (parsed.mods & MOD_SHIFT) != 0 {
+        parts.push("shift")
+    }
+    if (parsed.mods & MOD_CMD) != 0 {
+        parts.push("cmd")
+    }
+    parts.push(parsed.key_name.clone())
+    std.text.join(parts, "+")
+}
+
+/// Expands `hyper` into concrete macOS modifier bits for runtime matching.
+pub fn expand_mods(mods: u16, hyper_include_shift: bool) -> u16 {
+    let out = mods & (MOD_CTRL | MOD_ALT | MOD_SHIFT | MOD_CMD)
+    if (mods & MOD_HYPER) != 0 {
+        out = out | MOD_CTRL | MOD_ALT | MOD_CMD
+        if hyper_include_shift {
+            out = out | MOD_SHIFT
+        }
+    }
+    out
+}
+
+pub fn parse_error_message(e: ParseError) -> str {
+    match e {
+        .Empty => "shortcut is empty"
+        .MissingKey => "shortcut must include a non-modifier key (e.g. hyper+t)"
+        .MissingModifier => "shortcut must include at least one modifier (hyper, cmd, alt, ctrl, shift)"
+        .UnknownToken(t) => "unknown key or modifier: '$t'"
+    }
+}

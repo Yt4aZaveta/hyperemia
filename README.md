@@ -1,0 +1,107 @@
+<p align="center">
+  <img src="assets/AppIcon.png" width="128" height="128" alt="Hyperemia icon">
+</p>
+
+<h1 align="center">HYPEREMIA</h1>
+
+<p align="center">
+  <strong>Fast, layout-independent macOS app launcher &amp; Hyper key utility — written in <a href="https://blood-lang.org/">Blood</a>.</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Yt4aZaveta/hyperemia/releases/latest">Download DMG (Apple Silicon)</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#installation">Installation</a> ·
+  <a href="#building-from-source">Build from Source</a>
+</p>
+
+---
+
+**Hyperemia** (*from Greek: "rush of blood"*) is a lightweight, native macOS menu bar utility built to test and showcase the [Blood](https://blood-lang.org/) systems programming language (`v0.0.25`) with a thin native macOS C bridge (`IOKit` + `CoreGraphics` + `NSWorkspace` + `WebKit`).
+
+Press one shortcut to **launch an app or instantly focus it** (including across Spaces and Finder) — regardless of your current keyboard layout.
+
+## Screenshots
+
+| Shortcuts | Settings |
+| :---: | :---: |
+| ![Shortcuts window](docs/screenshot-shortcuts.png) | ![Settings window](docs/screenshot-settings.png) |
+
+## Features
+
+- **Launch-or-focus apps**: jumps straight to a running app (switching Spaces automatically, including Finder) or launches it if closed.
+- **Layout-independent shortcuts**: matches hardware macOS `CGKeyCode` (`kVK_ANSI_*`), so `hyper+t` works identically on English, Russian, or any other keyboard layout.
+- **Remappable Hyper key**:
+  - Supports **CapsLock** (remapped at the `IOKit HID` level to `F18` so native CapsLock LED/latch never triggers, and cleanly restored on exit) as well as **Right ⌘**, **Right ⌥**, **Right ⌃**, **Left ⌃**, and **Right ⇧**.
+  - Configurable chord (`⌃⌥⇧⌘` or `⌃⌥⌘`) and single-tap action on CapsLock (`none` / `escape` / `capslock`).
+  - Rewrites non-matched Hyper combos into system modifier flags so other apps see your Hyper key too.
+- **Native UI in the menu bar**: click the menu bar icon → **Configure Shortcuts…** (`⌘,`) to search apps, record/reassign/clear shortcuts live without restarting, configure the Hyper key, and manage custom application scan folders.
+- **CLI + JSON config**: full CLI (`add`, `remove`, `list`, `hyper`, `focus`, `check`, `run`) backed by `~/.config/hyperemia/config.json`.
+
+## Installation
+
+### From DMG (macOS 15+ Apple Silicon)
+
+1. Download **`Hyperemia-0.1.0-arm64.dmg`** from [Releases](https://github.com/Yt4aZaveta/hyperemia/releases/latest).
+2. Open the DMG and drag **Hyperemia.app** into **Applications**.
+3. If macOS Gatekeeper warns about an unsigned/local app, remove the quarantine attribute once:
+   ```bash
+   xattr -cr /Applications/Hyperemia.app
+   ```
+4. Grant Accessibility permission to `/Applications/Hyperemia.app` (for all apps):
+   - **macOS 27.3+**: `System Settings → Privacy & Security → System & App Protection Override`
+   - **macOS 27.0–27.2**: `System Settings → Privacy & Security → Device Control and Data Access`
+   - **macOS 26 and earlier**: `System Settings → Privacy & Security → Accessibility`
+
+   Quick open:
+   ```bash
+   open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+   ```
+5. Launch **Hyperemia** from Applications (or `open -a Hyperemia`) and click the **✦** icon in the menu bar → **Configure Shortcuts…**.
+
+## Building from Source
+
+Requires **macOS 15+ (Apple Silicon)**, Xcode Command Line Tools (`clang`), and [Blood](https://blood-lang.org/) (`v0.0.25`):
+
+```bash
+# Install Blood
+curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh
+export PATH="$HOME/.blood/bin:$PATH"
+
+# Clone and build /Applications/Hyperemia.app
+git clone https://github.com/Yt4aZaveta/hyperemia.git
+cd hyperemia
+./build-app.sh
+
+# Or build a distributable DMG in dist/
+./build-dmg.sh
+```
+
+> **Tip (keeping permissions across rebuilds):** create a local self-signed Code Signing certificate in `login.keychain` and pass `HYPEREMIA_SIGN_ID="Your Cert Name" ./build-app.sh` so macOS TCC ties the permission to your certificate instead of the binary's ad-hoc `cdhash`.
+
+## CLI Usage
+
+```bash
+# Manage shortcuts from the terminal
+./hyperemia add hyper+t com.apple.Terminal
+./hyperemia add hyper+f com.apple.finder
+./hyperemia add cmd+alt+s Safari
+./hyperemia list
+./hyperemia remove cmd+alt+s
+
+# Configure Hyper key
+./hyperemia hyper on --shift=on --quick-press=escape
+
+# Check Accessibility status
+./hyperemia check
+```
+
+## Architecture
+
+- **`main.blood`, `engine.blood`, `keys.blood`, `config.blood`**: written in Blood — CLI, JSON config (`@derive(std.Json)`), layout-independent keycode table, Hyper state machine (`handle_event`), and live `@export` hooks for hot-reloading shortcuts and settings.
+- **`native/macos_bridge.c`**: thin C bridge for `IOKit HID` CapsLock remap, `CGEventTap`, `NSWorkspace` launch-or-focus, menu bar status item (`setTemplate: YES`), and file logging (`~/Library/Logs/hyperemia.log`).
+- **`native/ui_window.c` + `ui/index.html`**: native `NSWindow` + `WKWebView` settings UI styled after [blood-lang.org](https://blood-lang.org/), with live hardware shortcut recording via `CGEventTap`.
+
+## License
+
+[MIT](LICENSE)

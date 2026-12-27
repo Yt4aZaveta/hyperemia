@@ -1,0 +1,275 @@
+namespace hyperemia
+
+pub const MAX_BINDINGS: u64 = 128
+
+const VK_COMMAND: u16 = 55
+const VK_RIGHT_COMMAND: u16 = 54
+const VK_LEFT_CONTROL: u16 = 59
+const VK_RIGHT_SHIFT: u16 = 60
+const VK_RIGHT_OPTION: u16 = 61
+const VK_RIGHT_CONTROL: u16 = 62
+const VK_F18: u16 = 79
+
+const EVENT_KEY_DOWN: u32 = 1
+const EVENT_KEY_UP: u32 = 2
+const EVENT_FLAGS_CHANGED: u32 = 3
+
+const ACTION_PASS: u8 = 0
+const ACTION_SUPPRESS: u8 = 1
+const ACTION_REWRITE: u8 = 2
+
+const FLAG_ALPHA_SHIFT: u64 = 0x10000
+const FLAG_SHIFT: u64 = 0x20000
+const FLAG_CTRL: u64 = 0x40000
+const FLAG_ALT: u64 = 0x80000
+const FLAG_CMD: u64 = 0x100000
+const FLAG_SECONDARY_FN: u64 = 0x800000
+
+const DEV_LEFT_CTRL_ALT_CMD: u64 = 0x29
+const DEV_LEFT_SHIFT: u64 = 0x02
+
+const DEV_LEFT_CTRL: u64 = 0x01
+const DEV_RIGHT_SHIFT: u64 = 0x04
+const DEV_RIGHT_CMD: u64 = 0x10
+const DEV_RIGHT_OPT: u64 = 0x40
+const DEV_RIGHT_CTRL: u64 = 0x2000
+
+@repr(C) @derive(Copy)
+pub struct EventInput {
+    pub event_type: u32
+    pub key_code: u16
+    pub is_autorepeat: u8
+    pub _pad: u8
+    pub flags: u64
+    pub now_ms: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct EventDecision {
+    pub action: u8
+    pub as_flags_changed: u8
+    pub side_effect: u8
+    pub _pad: u8
+    pub new_key_code: u16
+    pub _pad2: u16
+    pub new_flags: u64
+    pub launch_index: i32
+    pub _pad3: i32
+}
+
+@repr(C) @derive(Copy)
+pub struct CompiledBinding {
+    pub key_code: u16
+    pub mods: u16
+    pub app_index: i32
+}
+
+@repr(C) @derive(Copy)
+pub struct EngineState {
+    pub hyper_enabled: u8       // offset 0
+    pub hyper_include_shift: u8 // offset 1
+    pub hyper_quick_press: u8   // offset 2
+    pub hyper_active: u8        // offset 3
+    pub hyper_used: u8          // offset 4
+    pub hyper_key_kind: u8      // offset 5: 0=capslock(F18), 1=rcmd, 2=ropt, 3=rctrl, 4=lctrl, 5=rshift
+    pub _pad1: u16              // offset 6
+    pub binding_count: u32      // offset 8
+    pub _pad2: u32              // offset 12
+    pub bindings: [CompiledBinding; 128]
+}
+
+pub fn empty_binding() -> CompiledBinding {
+    CompiledBinding { key_code: 0, mods: 0, app_index: -1 }
+}
+
+pub fn new_engine_state(hyper_enabled: bool, hyper_key_kind: u8, include_shift: bool, quick_press: u8) -> EngineState {
+    EngineState {
+        hyper_enabled: if hyper_enabled { 1 } else { 0 }
+        hyper_include_shift: if include_shift { 1 } else { 0 }
+        hyper_quick_press: quick_press
+        hyper_active: 0
+        hyper_used: 0
+        hyper_key_kind
+        _pad1: 0
+        binding_count: 0
+        _pad2: 0
+        bindings: [empty_binding(); 128]
+    }
+}
+
+fn hyper_flags(include_shift: u8) -> u64 {
+    let base = FLAG_CTRL | FLAG_ALT | FLAG_CMD | DEV_LEFT_CTRL_ALT_CMD
+    if include_shift != 0 {
+        base | FLAG_SHIFT | DEV_LEFT_SHIFT
+    } else {
+        base
+    }
+}
+
+fn modifier_key_code(kind: u8) -> u16 {
+    match kind {
+        1 => VK_RIGHT_COMMAND
+        2 => VK_RIGHT_OPTION
+        3 => VK_RIGHT_CONTROL
+        4 => VK_LEFT_CONTROL
+        5 => VK_RIGHT_SHIFT
+        _ => VK_F18
+    }
+}
+
+fn modifier_device_mask(kind: u8) -> u64 {
+    match kind {
+        1 => DEV_RIGHT_CMD
+        2 => DEV_RIGHT_OPT
+        3 => DEV_RIGHT_CTRL
+        4 => DEV_LEFT_CTRL
+        5 => DEV_RIGHT_SHIFT
+        _ => 0
+    }
+}
+
+fn modifier_own_flag(kind: u8) -> u64 {
+    match kind {
+        1 => FLAG_CMD
+        2 => FLAG_ALT
+        3 | 4 => FLAG_CTRL
+        5 => FLAG_SHIFT
+        _ => 0
+    }
+}
+
+fn flags_to_mods(flags: u64) -> u16 {
+    let m: u16 = 0
+    if (flags & FLAG_CTRL) != 0 { m = m | MOD_CTRL }
+    if (flags & FLAG_ALT) != 0 { m = m | MOD_ALT }
+    if (flags & FLAG_SHIFT) != 0 { m = m | MOD_SHIFT }
+    if (flags & FLAG_CMD) != 0 { m = m | MOD_CMD }
+    m
+}
+
+fn find_binding(st: EngineState, key_code: u16, mods: u16) -> i32 {
+    let n = st.binding_count.to_u64()
+    for i in 0..n {
+        let b = st.bindings[i]
+        if b.key_code == key_code && b.mods == mods {
+            return b.app_index
+        }
+    }
+    -1
+}
+
+/// Core event handler invoked from C CGEventTap callback.
+pub fn handle_event(ev: EventInput, mut out: EventDecision, mut st: EngineState) {
+    out.action = ACTION_PASS
+    out.as_flags_changed = 0
+    out.side_effect = 0
+    out.new_key_code = 0
+    out.new_flags = ev.flags
+    out.launch_index = -1
+
+    // 1a. CapsLock (remapped to F18) drives Hyper.
+    if st.hyper_enabled != 0 && st.hyper_key_kind == 0 && ev.key_code == VK_F18 {
+        if ev.event_type == EVENT_KEY_DOWN {
+            if ev.is_autorepeat != 0 {
+                out.action = ACTION_SUPPRESS
+                return
+            }
+            if st.hyper_active == 0 {
+                st.hyper_active = 1
+                st.hyper_used = 0
+            }
+            let clean = ev.flags & ~(FLAG_ALPHA_SHIFT | FLAG_SECONDARY_FN)
+            out.action = ACTION_REWRITE
+            out.as_flags_changed = 1
+            out.new_key_code = VK_COMMAND
+            out.new_flags = clean | hyper_flags(st.hyper_include_shift)
+            return
+        }
+        if ev.event_type == EVENT_KEY_UP {
+            if st.hyper_active == 0 {
+                out.action = ACTION_SUPPRESS
+                return
+            }
+            let was_unused = st.hyper_used == 0
+            st.hyper_active = 0
+            st.hyper_used = 0
+            let clean = ev.flags & ~(FLAG_ALPHA_SHIFT | FLAG_SECONDARY_FN)
+            out.action = ACTION_REWRITE
+            out.as_flags_changed = 1
+            out.new_key_code = VK_COMMAND
+            out.new_flags = clean
+            if was_unused && st.hyper_quick_press != 0 {
+                out.side_effect = st.hyper_quick_press
+            }
+            return
+        }
+        return
+    }
+
+    // 1b. Side-specific modifier key drives Hyper via flagsChanged device bit.
+    if st.hyper_enabled != 0 && st.hyper_key_kind != 0 {
+        let target_vk = modifier_key_code(st.hyper_key_kind)
+        let dev_mask = modifier_device_mask(st.hyper_key_kind)
+        let own_flag = modifier_own_flag(st.hyper_key_kind)
+        if ev.event_type == EVENT_FLAGS_CHANGED && ev.key_code == target_vk {
+            let down = (ev.flags & dev_mask) != 0
+            let clean = ev.flags & ~dev_mask
+            if down {
+                st.hyper_active = 1
+                st.hyper_used = 0
+                out.action = ACTION_REWRITE
+                out.as_flags_changed = 1
+                out.new_key_code = VK_COMMAND
+                out.new_flags = clean | hyper_flags(st.hyper_include_shift)
+            } else {
+                st.hyper_active = 0
+                st.hyper_used = 0
+                out.action = ACTION_REWRITE
+                out.as_flags_changed = 1
+                out.new_key_code = VK_COMMAND
+                out.new_flags = clean & ~own_flag
+            }
+            return
+        }
+        // Keep hyper_active synced with device bit so it can never stick.
+        if (ev.flags & dev_mask) != 0 {
+            st.hyper_active = 1
+        } else if st.hyper_active != 0 {
+            st.hyper_active = 0
+            st.hyper_used = 0
+        }
+    }
+
+    // 2. Compute effective flags (inject Hyper chord if Hyper key is held).
+    let eff_flags = ev.flags
+    if st.hyper_enabled != 0 && st.hyper_active != 0 {
+        if ev.event_type == EVENT_KEY_DOWN || ev.event_type == EVENT_FLAGS_CHANGED {
+            st.hyper_used = 1
+        }
+        let strip = if st.hyper_key_kind == 0 {
+            FLAG_ALPHA_SHIFT
+        } else {
+            modifier_device_mask(st.hyper_key_kind)
+        }
+        eff_flags = (ev.flags & ~strip) | hyper_flags(st.hyper_include_shift)
+    }
+
+    // 3. Match physical keyCode + modifiers (layout-independent).
+    if ev.event_type == EVENT_KEY_DOWN {
+        let mods = flags_to_mods(eff_flags)
+        let idx = find_binding(st, ev.key_code, mods)
+        if idx >= 0 {
+            out.action = ACTION_SUPPRESS
+            if ev.is_autorepeat == 0 {
+                out.launch_index = idx
+            }
+            return
+        }
+    }
+
+    // 4. Forward Hyper modifier flags to other apps if Hyper is currently held.
+    if st.hyper_enabled != 0 && st.hyper_active != 0 {
+        out.action = ACTION_REWRITE
+        out.new_flags = eff_flags
+    }
+}
